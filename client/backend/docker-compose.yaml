@@ -102,7 +102,6 @@ services:
       --threads 4
       --fit off
       --no-repack
-      --no-mmap
     volumes:
       - mizan_models:/root/.cache/llama.cpp
     expose:
