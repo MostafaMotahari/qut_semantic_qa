@@ -55,10 +55,11 @@ async with aiohttp.ClientSession() as session:
 - **Model Card:** [Nimruz/Mizan-v3-3B](https://huggingface.co/Nimruz/Mizan-v3-3B)
 - **Quantization:** `Q8_0` (8-bit calibrated GGUF, ~3.1 GB) from [Nimruz/Mizan-v3-3B-GGUF](https://huggingface.co/Nimruz/Mizan-v3-3B-GGUF)
 - **Runtime:** Official `ghcr.io/ggml-org/llama.cpp:server`
-- **Execution Target:** 100% CPU (`-ngl 0`)
+- **Execution Target:** 100% CPU
 - **Parallelism:** `--parallel 2` (minimal parallel, allows 2 concurrent decision slots without saturating CPU)
 - **Batch / Microbatch:** `-b 8192 -ub 8192` (required: Mizan processes the entire record in a single forward pass)
 - **Context Size:** `-c 8192`
+- **CPU Stability Flags:** `--fit off --no-repack --no-mmap` (disables multi-variant tensor repacking and memory fitting to prevent graph reservation asserts on CPU)
 - **Network Scope:** **Internal only** on the `infra` Docker network (not published to the public internet).
 - **Internal URL:** `http://mizan-decider:8080/v1/systemone`
 
@@ -93,13 +94,14 @@ The weights file `mizan-v3-3b-Q8_0.gguf` is automatically downloaded on first bo
 
 ---
 
-## 3. Nginx Reverse Proxy & Dashboard Authentication
+## 3. Nginx Reverse Proxy, Basic Auth & SSL
 
-Nginx serves on port `80:80` as the public entry point.
+Nginx serves on ports `80:80` (HTTP) and `443:443` (HTTPS) as the public entry point.
 
 | Path | Destination | Security |
 |---|---|---|
 | `/dashboard/` | `http://taskiq-dashboard:8000/` | **Protected with HTTP Basic Auth** |
+| `/.well-known/acme-challenge/` | `/var/www/certbot` | ACME challenges for Let's Encrypt / Certbot |
 | `/nginx-health` | internal 200 OK | Public (for health probes) |
 | `/` | 404 (until backend API is deployed) | - |
 
@@ -118,6 +120,31 @@ echo "admin:${HASH}" > client/backend/nginx/.htpasswd
 # Reload nginx without downtime:
 docker compose -f client/backend/docker-compose.yaml exec nginx nginx -s reload
 ```
+
+### Activating SSL in Future
+The container already includes volume mounts for certificates:
+- `./nginx/certs:/etc/nginx/certs:ro` (manual certificates `fullchain.pem` & `privkey.pem`)
+- `./nginx/certbot/conf:/etc/letsencrypt:ro` (Certbot certificates)
+- `./nginx/certbot/www:/var/www/certbot:ro` (ACME webroot challenges)
+
+To enable SSL:
+1. Obtain or place certificates in `client/backend/nginx/certs/` (or run certbot against `/.well-known/acme-challenge/`).
+2. Open [`client/backend/nginx/nginx.conf`](../backend/nginx/nginx.conf) and uncomment the `server { listen 443 ssl http2; ... }` block.
+3. Uncomment the HTTP to HTTPS redirect in the port 80 block if desired: `return 301 https://$host$request_uri;`
+4. Reload Nginx: `docker compose exec nginx nginx -s reload`.
+
+---
+
+## 4. Local Host Access vs Public Internet
+
+Postgres and Redis are bound exclusively to the server's loopback interface (`127.0.0.1`):
+- `127.0.0.1:5432:5432`
+- `127.0.0.1:6379:6379`
+
+This guarantees:
+- Accessible directly on the server by local scripts or bot processes at `localhost:5432` / `localhost:6379`.
+- Accessible by Docker containers on the internal `infra` bridge network (`postgres:5432` and `redis:6379`).
+- **Completely blocked and invisible** from the public Internet.
 
 ---
 

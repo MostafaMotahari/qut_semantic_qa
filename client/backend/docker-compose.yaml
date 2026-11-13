@@ -13,9 +13,10 @@ services:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
     ports:
-      - "5432:5432"
+      # Bound to 127.0.0.1 only (accessible locally for bot/dev, hidden from public internet)
+      - "127.0.0.1:5432:5432"
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - postgres_data:/var/lib/postgresql
       # Creates `tgbot` DB on first boot alongside `mydb`
       - ./init-db:/docker-entrypoint-initdb.d:ro
     networks:
@@ -31,7 +32,8 @@ services:
     container_name: redis
     restart: unless-stopped
     ports:
-      - "6379:6379"
+      # Bound to 127.0.0.1 only (accessible locally for bot/dev, hidden from public internet)
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
     command: redis-server --appendonly yes
@@ -44,7 +46,10 @@ services:
       retries: 5
 
   # ── Nginx reverse proxy ───────────────────────────────────────────────────
-  # Single public entry point — port 80.
+  # Public entry point.
+  # Ports:
+  #   - 80: HTTP (ACME challenge, dashboard with basic auth, future redirects)
+  #   - 443: HTTPS (ready for SSL activation)
   # Routes:
   #   /dashboard/   → taskiq-dashboard:8000 (protected by HTTP Basic Auth)
   # Add more location blocks in nginx/nginx.conf as services come online.
@@ -55,9 +60,13 @@ services:
     restart: unless-stopped
     ports:
       - "80:80"
+      - "443:443"
     volumes:
       - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
       - ./nginx/.htpasswd:/etc/nginx/.htpasswd:ro
+      - ./nginx/certs:/etc/nginx/certs:ro
+      - ./nginx/certbot/conf:/etc/letsencrypt:ro
+      - ./nginx/certbot/www:/var/www/certbot:ro
     networks:
       - infra
     healthcheck:
@@ -69,10 +78,11 @@ services:
   # ── Mizan-v3-3B Decider Model (CPU) ───────────────────────────────────────
   # HuggingFace: https://huggingface.co/Nimruz/Mizan-v3-3B
   # GGUF: Nimruz/Mizan-v3-3B-GGUF (mizan-v3-3b-Q8_0.gguf)
-  # - Pure CPU execution: -ngl 0
+  # - Pure CPU execution (no GPU flags)
   # - Q8 quantization: mizan-v3-3b-Q8_0.gguf (~3.1 GB)
   # - Minimal parallel (not minimum): --parallel 2 (2 concurrent slots)
   # - Batch & ubatch 8192: required by Mizan single forward-pass architecture
+  # - Flags --fit off --no-repack --no-mmap prevent CPU backend graph assertion failures
   # - Internal only: exposed on `infra` network as http://mizan-decider:8080
   #   Endpoint: POST http://mizan-decider:8080/v1/systemone
 
@@ -88,9 +98,11 @@ services:
       -c 8192
       -b 8192
       -ub 8192
-      -ngl 0
       --parallel 2
       --threads 4
+      --fit off
+      --no-repack
+      --no-mmap
     volumes:
       - mizan_models:/root/.cache/llama.cpp
     expose:
@@ -101,7 +113,7 @@ services:
   # ── Diba-Embed Model (CPU) ────────────────────────────────────────────────
   # HuggingFace: https://huggingface.co/Dibachain/Diba-Embed
   # GGUF: Dibachain/Diba-Embed (diba-embed-q8_0.gguf, ~0.6 GB)
-  # - Pure CPU execution: -ngl 0
+  # - Pure CPU execution
   # - Embedding size: 1024 dimensions (matches VectorField in models.py)
   # - Pooling: last token (--pooling last)
   # - Standard OpenAI-compatible schema: POST http://diba-embed:8080/v1/embeddings
@@ -119,8 +131,9 @@ services:
       --embedding
       --pooling last
       -c 4096
-      -ngl 0
       --threads 4
+      --fit off
+      --no-repack
     volumes:
       - diba_models:/root/.cache/llama.cpp
     expose:
