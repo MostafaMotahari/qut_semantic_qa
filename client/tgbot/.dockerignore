@@ -1,0 +1,9 @@
+# .dockerignore for tgbot
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.env
+.git
+migrations/
+*.md

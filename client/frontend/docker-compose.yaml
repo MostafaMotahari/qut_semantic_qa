@@ -1,0 +1,48 @@
+services:
+
+  # ── TaskIQ Dashboard ─────────────────────────────────────────────────────
+  # Accessible via nginx at http://<host>/dashboard/
+  # Direct port NOT exposed — all traffic goes through nginx.
+  # Uses the shared `postgres` container (taskiq_dashboard DB).
+  # Joins the `infra` network — created by client/backend/docker-compose.yaml.
+
+  taskiq-dashboard:
+    image: ghcr.io/danfimov/taskiq-dashboard:latest
+    container_name: taskiq-dashboard
+    restart: unless-stopped
+    environment:
+      TASKIQ_DASHBOARD__STORAGE_TYPE: postgres
+      TASKIQ_DASHBOARD__POSTGRES__HOST: postgres
+      TASKIQ_DASHBOARD__POSTGRES__PORT: 5432
+      TASKIQ_DASHBOARD__POSTGRES__USER: postgres
+      TASKIQ_DASHBOARD__POSTGRES__PASSWORD: postgres
+      TASKIQ_DASHBOARD__POSTGRES__DATABASE: taskiq_dashboard
+      TASKIQ_DASHBOARD__API__TOKEN: ${TASKIQ_DASHBOARD_TOKEN:-changeme}
+      # Tells the dashboard it lives under /dashboard/ so asset URLs are correct
+      TASKIQ_DASHBOARD__API__ROOT_PATH: /dashboard
+    expose:
+      - "8000"
+    networks:
+      - infra
+    depends_on:
+      - _infra_guard
+
+  # ── Guard: waits for postgres to be reachable ────────────────────────────
+
+  _infra_guard:
+    image: busybox
+    command: >
+      sh -c "
+        until nc -z postgres 5432; do
+          echo 'waiting for postgres…'; sleep 2;
+        done;
+        echo 'postgres is up.'
+      "
+    networks:
+      - infra
+    restart: "no"
+
+networks:
+  infra:
+    external: true
+    name: infra

@@ -1,0 +1,53 @@
+services:
+
+  # ── Bot process — receives Telegram updates, enqueues tasks ──────────────
+
+  tgbot:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: qut-tgbot
+    container_name: tgbot
+    restart: unless-stopped
+    env_file: .env
+    command: python main.py
+    networks:
+      - infra
+    depends_on:
+      - _infra_guard
+
+  # ── Worker process — taskiq consumes tasks from Redis ────────────────────
+
+  tgbot-worker:
+    image: qut-tgbot          # reuse the image built by the tgbot service
+    container_name: tgbot-worker
+    restart: unless-stopped
+    env_file: .env
+    command: >
+      taskiq worker app.worker:broker app.tasks.qa_tasks
+      --workers ${TASKIQ_CONCURRENCY:-4}
+    networks:
+      - infra
+    depends_on:
+      - _infra_guard
+
+  # ── Guard: fails fast if infra stack isn't running ───────────────────────
+  # Remove this service once you have a proper healthcheck mechanism.
+
+  _infra_guard:
+    image: busybox
+    command: >
+      sh -c "
+        until nc -z postgres 5432 && nc -z redis 6379; do
+          echo 'waiting for postgres and redis…'; sleep 2;
+        done;
+        echo 'infra is up.'
+      "
+    networks:
+      - infra
+    restart: "no"
+
+networks:
+  infra:
+    external: true            # created by client/backend/docker-compose.yaml
+    name: infra

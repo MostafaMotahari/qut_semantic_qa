@@ -1,0 +1,1220 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>QUT Semantic QA — Pipeline Workflow Explorer</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --bg: #0b0f19;
+      --surface: #111827;
+      --surface-hover: #1f2937;
+      --surface-card: #141d2e;
+      --border: #1f293d;
+      --border-accent: #2e3d5b;
+      --primary: #3b82f6;
+      --primary-hover: #2563eb;
+      --primary-glow: rgba(59, 130, 246, 0.25);
+      --success: #10b981;
+      --success-bg: rgba(16, 185, 129, 0.12);
+      --danger: #ef4444;
+      --danger-bg: rgba(239, 68, 68, 0.12);
+      --warning: #f59e0b;
+      --warning-bg: rgba(245, 158, 11, 0.12);
+      --text: #f3f4f6;
+      --text-muted: #9ca3af;
+      --text-dim: #6b7280;
+      --font-sans: 'Vazirmatn', system-ui, -apple-system, sans-serif;
+      --font-mono: 'JetBrains Mono', monospace;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      line-height: 1.6;
+      padding: 24px 16px 80px 16px;
+      min-height: 100vh;
+    }
+
+    .container {
+      max-width: 1180px;
+      margin: 0 auto;
+    }
+
+    /* Header */
+    header {
+      background: linear-gradient(180deg, rgba(30, 41, 59, 0.7) 0%, rgba(15, 23, 42, 0.4) 100%);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 24px;
+      margin-bottom: 24px;
+      backdrop-filter: blur(10px);
+    }
+
+    .header-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 16px;
+      margin-bottom: 20px;
+    }
+
+    .logo-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .logo-badge h1 {
+      font-size: 1.45rem;
+      font-weight: 800;
+      background: linear-gradient(135deg, #60a5fa, #a78bfa);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+
+    .tag {
+      font-size: 0.72rem;
+      background: rgba(99, 102, 241, 0.18);
+      color: #818cf8;
+      border: 1px solid rgba(99, 102, 241, 0.35);
+      border-radius: 9999px;
+      padding: 3px 10px;
+      font-weight: 600;
+      letter-spacing: 0.5px;
+    }
+
+    /* Config panel */
+    .config-bar {
+      display: grid;
+      grid-template-columns: 1.2fr 1fr auto;
+      gap: 12px;
+      align-items: center;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 16px;
+    }
+
+    @media (max-width: 900px) {
+      .config-bar {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .config-input-wrapper {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      width: 100%;
+    }
+
+    .config-input-wrapper label {
+      font-size: 0.85rem;
+      color: var(--text-muted);
+      white-space: nowrap;
+      font-weight: 500;
+    }
+
+    .url-input {
+      flex: 1;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 12px;
+      color: #60a5fa;
+      font-family: var(--font-mono);
+      font-size: 0.88rem;
+      direction: ltr;
+      text-align: left;
+      transition: all 0.2s;
+    }
+
+    .url-input:focus {
+      outline: none;
+      border-color: var(--primary);
+      box-shadow: 0 0 0 2px var(--primary-glow);
+    }
+
+    .btn-secondary {
+      background: var(--surface-hover);
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 8px 14px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-family: var(--font-sans);
+      font-size: 0.82rem;
+      font-weight: 500;
+      transition: all 0.2s;
+      white-space: nowrap;
+    }
+
+    .btn-secondary:hover {
+      background: #2d3748;
+      border-color: var(--border-accent);
+    }
+
+    /* Search Section */
+    .search-card {
+      background: var(--surface-card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 22px;
+      margin-bottom: 24px;
+      box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.4);
+    }
+
+    .search-row {
+      display: flex;
+      gap: 12px;
+      margin-bottom: 14px;
+      flex-wrap: wrap;
+    }
+
+    .search-input-box {
+      flex: 1;
+      min-width: 280px;
+      position: relative;
+    }
+
+    .search-input {
+      width: 100%;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 18px;
+      font-size: 1rem;
+      color: var(--text);
+      font-family: var(--font-sans);
+      transition: all 0.2s;
+    }
+
+    .search-input:focus {
+      outline: none;
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px var(--primary-glow);
+    }
+
+    .controls-wrapper {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+    }
+
+    .top-n-select {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 14px;
+      color: var(--text);
+      font-family: var(--font-mono);
+      font-size: 0.9rem;
+      cursor: pointer;
+    }
+
+    .btn-primary {
+      background: linear-gradient(135deg, #3b82f6, #2563eb);
+      color: #fff;
+      border: none;
+      border-radius: 10px;
+      padding: 12px 24px;
+      font-size: 0.95rem;
+      font-weight: 700;
+      font-family: var(--font-sans);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      box-shadow: 0 4px 14px rgba(37, 99, 235, 0.35);
+      transition: all 0.2s;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: linear-gradient(135deg, #2563eb, #1d4ed8);
+      box-shadow: 0 6px 20px rgba(37, 99, 235, 0.5);
+      transform: translateY(-1px);
+    }
+
+    .btn-primary:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+      transform: none;
+    }
+
+    /* Sample chips */
+    .chips-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .chips-label {
+      font-size: 0.78rem;
+      color: var(--text-dim);
+    }
+
+    .chip {
+      background: rgba(31, 41, 55, 0.8);
+      border: 1px solid rgba(75, 85, 99, 0.4);
+      color: #cbd5e1;
+      padding: 4px 12px;
+      border-radius: 9999px;
+      font-size: 0.8rem;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+
+    .chip:hover {
+      background: rgba(59, 130, 246, 0.15);
+      border-color: #3b82f6;
+      color: #60a5fa;
+    }
+
+    /* Overall Summary Metrics */
+    .metrics-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 14px;
+      margin-bottom: 24px;
+    }
+
+    .metric-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      text-align: center;
+    }
+
+    .metric-label {
+      font-size: 0.78rem;
+      color: var(--text-dim);
+      margin-bottom: 6px;
+      font-weight: 500;
+    }
+
+    .metric-value {
+      font-size: 1.35rem;
+      font-weight: 700;
+      color: #fff;
+      font-family: var(--font-mono);
+    }
+
+    /* Accordion / Collapsible Step Styles */
+    .steps-container {
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    .step-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+      transition: border-color 0.2s;
+    }
+
+    .step-card:hover {
+      border-color: var(--border-accent);
+    }
+
+    .step-header {
+      padding: 16px 20px;
+      background: var(--surface-card);
+      cursor: pointer;
+      user-select: none;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 14px;
+      border-bottom: 1px solid transparent;
+      transition: background 0.15s;
+    }
+
+    .step-card.open .step-header {
+      border-bottom-color: var(--border);
+    }
+
+    .step-header:hover {
+      background: #192338;
+    }
+
+    .step-title-group {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .step-number {
+      width: 32px;
+      height: 32px;
+      border-radius: 8px;
+      background: var(--primary);
+      color: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 700;
+      font-size: 0.88rem;
+      font-family: var(--font-mono);
+    }
+
+    .step-title {
+      font-size: 1.02rem;
+      font-weight: 700;
+    }
+
+    .step-badges {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .badge {
+      font-size: 0.75rem;
+      padding: 3px 10px;
+      border-radius: 6px;
+      font-weight: 600;
+      font-family: var(--font-mono);
+    }
+
+    .badge-success { background: var(--success-bg); color: var(--success); border: 1px solid rgba(16, 185, 129, 0.3); }
+    .badge-danger { background: var(--danger-bg); color: var(--danger); border: 1px solid rgba(239, 68, 68, 0.3); }
+    .badge-warning { background: var(--warning-bg); color: var(--warning); border: 1px solid rgba(245, 158, 11, 0.3); }
+    .badge-info { background: rgba(59, 130, 246, 0.12); color: #60a5fa; border: 1px solid rgba(59, 130, 246, 0.3); }
+    .badge-muted { background: rgba(107, 114, 128, 0.15); color: #9ca3af; border: 1px solid rgba(107, 114, 128, 0.3); }
+
+    .chevron {
+      width: 20px;
+      height: 20px;
+      transition: transform 0.25s ease;
+      color: var(--text-dim);
+    }
+
+    .step-card.open .chevron {
+      transform: rotate(180deg);
+    }
+
+    .step-content {
+      padding: 20px;
+      display: none;
+    }
+
+    .step-card.open .step-content {
+      display: block;
+    }
+
+    /* Tables */
+    .data-table-wrapper {
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+    }
+
+    table.data-table {
+      width: 100%;
+      border-collapse: collapse;
+      text-align: right;
+      font-size: 0.88rem;
+    }
+
+    table.data-table th {
+      background: #162032;
+      padding: 12px 14px;
+      color: #93c5fd;
+      font-weight: 600;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+
+    table.data-table td {
+      padding: 12px 14px;
+      border-bottom: 1px solid rgba(31, 41, 61, 0.6);
+      vertical-align: top;
+    }
+
+    table.data-table tr:hover {
+      background: rgba(30, 41, 59, 0.5);
+    }
+
+    .score-bar {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--font-mono);
+      font-weight: 600;
+    }
+
+    .score-fill {
+      height: 6px;
+      border-radius: 3px;
+      background: var(--success);
+    }
+
+    /* Threads layout */
+    .thread-card {
+      background: #0f1626;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      margin-bottom: 16px;
+    }
+
+    .thread-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 14px;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .thread-messages {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .chat-bubble {
+      background: #182234;
+      border: 1px solid rgba(255, 255, 255, 0.05);
+      border-radius: 10px;
+      padding: 10px 14px;
+      position: relative;
+    }
+
+    .chat-bubble.is-hit {
+      border: 1px solid rgba(59, 130, 246, 0.6);
+      background: rgba(30, 58, 102, 0.35);
+      box-shadow: 0 0 12px rgba(59, 130, 246, 0.15);
+    }
+
+    .chat-bubble-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 0.76rem;
+      color: var(--text-dim);
+      margin-bottom: 4px;
+    }
+
+    .chat-bubble-sender {
+      font-weight: 600;
+      color: #93c5fd;
+    }
+
+    .chat-bubble-text {
+      font-size: 0.92rem;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    /* Decider Card */
+    .decider-card {
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px;
+      margin-bottom: 16px;
+      background: #111827;
+    }
+
+    .decider-card.kept {
+      border-color: rgba(16, 185, 129, 0.5);
+      background: rgba(6, 78, 59, 0.12);
+    }
+
+    .decider-card.pruned {
+      border-color: rgba(239, 68, 68, 0.35);
+      background: rgba(69, 10, 10, 0.1);
+      opacity: 0.85;
+    }
+
+    .decider-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 12px;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    .verdict-pill {
+      font-weight: 700;
+      font-size: 0.84rem;
+      padding: 4px 14px;
+      border-radius: 9999px;
+      letter-spacing: 0.5px;
+    }
+
+    .verdict-pill.kept {
+      background: var(--success);
+      color: #064e3b;
+    }
+
+    .verdict-pill.pruned {
+      background: var(--danger);
+      color: #450a0a;
+    }
+
+    .name-alert {
+      background: rgba(245, 158, 11, 0.1);
+      border: 1px solid rgba(245, 158, 11, 0.3);
+      color: #fcd34d;
+      padding: 8px 12px;
+      border-radius: 8px;
+      font-size: 0.8rem;
+      margin: 10px 0;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    /* JSON code preview */
+    .code-preview {
+      background: #080c14;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      color: #cbd5e1;
+      direction: ltr;
+      text-align: left;
+      overflow-x: auto;
+      max-height: 250px;
+    }
+
+    /* Controls bar */
+    .accordion-controls {
+      display: flex;
+      justify-content: flex-end;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+
+    .btn-link {
+      background: none;
+      border: none;
+      color: #60a5fa;
+      font-size: 0.82rem;
+      font-weight: 600;
+      cursor: pointer;
+      font-family: var(--font-sans);
+    }
+
+    .btn-link:hover {
+      text-decoration: underline;
+    }
+
+    /* Spinner */
+    .spinner {
+      display: inline-block;
+      width: 16px;
+      height: 16px;
+      border: 2px solid rgba(255, 255, 255, 0.3);
+      border-radius: 50%;
+      border-top-color: #fff;
+      animation: spin 0.8s linear infinite;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    .empty-state {
+      text-align: center;
+      padding: 48px 20px;
+      color: var(--text-dim);
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <!-- Header -->
+    <header>
+      <div class="header-top">
+        <div class="logo-badge">
+          <h1>QUT Semantic QA</h1>
+          <span class="tag">Pipeline Workflow</span>
+        </div>
+        <div id="connStatus" class="badge badge-muted">Checking connection...</div>
+      </div>
+
+      <!-- Configurable Base URL & API Key -->
+      <div class="config-bar">
+        <div class="config-input-wrapper">
+          <label for="baseUrlInput">Base URL:</label>
+          <input
+            type="text"
+            id="baseUrlInput"
+            class="url-input"
+            placeholder="https://your-random-subdomain.trycloudflare.com or hf.space"
+          />
+        </div>
+        <div class="config-input-wrapper">
+          <label for="apiKeyInput">API Key (X-API-Key):</label>
+          <input
+            type="password"
+            id="apiKeyInput"
+            class="url-input"
+            placeholder="X-API-Key (optional)"
+            autocomplete="off"
+          />
+        </div>
+        <button id="btnTestConn" class="btn-secondary" onclick="testConnection()">
+          Test Endpoint
+        </button>
+      </div>
+    </header>
+
+    <!-- Search Section -->
+    <section class="search-card">
+      <div class="search-row">
+        <div class="search-input-box">
+          <input
+            type="text"
+            id="queryInput"
+            class="search-input"
+            placeholder="پرسش خود را وارد کنید... (مثلاً: استاد سید جعفر هاشمی چطوره؟)"
+          />
+        </div>
+        <div class="controls-wrapper">
+          <select id="topNSelect" class="top-n-select" title="Top N candidates">
+            <option value="3">Top 3</option>
+            <option value="5" selected>Top 5</option>
+            <option value="10">Top 10</option>
+            <option value="15">Top 15</option>
+          </select>
+          <button id="btnRun" class="btn-primary" onclick="runPipeline()">
+            <span>اجرای Workflow</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Sample Prompt Chips -->
+      <div class="chips-row">
+        <span class="chips-label">نمونه پرسش‌ها:</span>
+        <button class="chip" onclick="setQuery('استاد سید جعفر هاشمی')">استاد سید جعفر هاشمی</button>
+        <button class="chip" onclick="setQuery('کسی با استاد فیروزی درس داشته؟')">استاد فیروزی</button>
+        <button class="chip" onclick="setQuery('سرویس دانشگاه کِی حرکت میکنه؟')">سرویس دانشگاه</button>
+        <button class="chip" onclick="setQuery('پروژه هوش مصنوعی با کی بردارم؟')">پروژه هوش مصنوعی</button>
+        <button class="chip" onclick="setQuery('رزرو غذا و سلف سرویس')">سلف و غذا</button>
+      </div>
+    </section>
+
+    <!-- Overall Summary Metrics (Hidden initially) -->
+    <div id="metricsRow" class="metrics-grid" style="display: none;">
+      <div class="metric-card">
+        <div class="metric-label">کل زمان پردازش</div>
+        <div id="metricTime" class="metric-value">-</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label">پیام‌های منتخب (Step 2)</div>
+        <div id="metricHits" class="metric-value">-</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label">گفتگوهای بازسازی‌شده (Step 3)</div>
+        <div id="metricThreads" class="metric-value">-</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label">تأییدشده توسط Decider (Step 4)</div>
+        <div id="metricKept" class="metric-value" style="color: var(--success);">-</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label">هرس‌شده / نامرتبط (Pruned)</div>
+        <div id="metricPruned" class="metric-value" style="color: var(--danger);">-</div>
+      </div>
+    </div>
+
+    <!-- Accordion Global Controls -->
+    <div id="accordionControls" class="accordion-controls" style="display: none;">
+      <button class="btn-link" onclick="toggleAllSteps(true)">باز کردن همه</button>
+      <span>•</span>
+      <button class="btn-link" onclick="toggleAllSteps(false)">بستن همه</button>
+    </div>
+
+    <!-- Workflow Steps Container -->
+    <div id="stepsContainer" class="steps-container">
+      <div class="empty-state">
+        <p>برای شروع، پرسش خود را در کادر بالا وارد کرده و دکمه <strong>«اجرای Workflow»</strong> را بزنید.</p>
+        <p style="font-size: 0.85rem; margin-top: 6px;">تمام مراحل خط لوله (Embedding، جستجوی معنایی، بازسازی گفتگو و مدل تصمیم‌گیرنده) به صورت آکاردئونی و با جزئیات کامل نمایش داده خواهند شد.</p>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const DEFAULT_URL = "https://your-random-subdomain.trycloudflare.com";
+    const baseUrlInput = document.getElementById("baseUrlInput");
+    const apiKeyInput = document.getElementById("apiKeyInput");
+    const queryInput = document.getElementById("queryInput");
+    const topNSelect = document.getElementById("topNSelect");
+    const btnRun = document.getElementById("btnRun");
+    const connStatus = document.getElementById("connStatus");
+    const metricsRow = document.getElementById("metricsRow");
+    const accordionControls = document.getElementById("accordionControls");
+    const stepsContainer = document.getElementById("stepsContainer");
+
+    // Initialize Base URL and API Key from localStorage
+    const savedUrl = localStorage.getItem("qut_qa_base_url") || DEFAULT_URL;
+    baseUrlInput.value = savedUrl;
+
+    const savedApiKey = localStorage.getItem("qut_qa_api_key") || "";
+    apiKeyInput.value = savedApiKey;
+
+    baseUrlInput.addEventListener("change", () => {
+      localStorage.setItem("qut_qa_base_url", baseUrlInput.value.trim());
+      testConnection();
+    });
+
+    apiKeyInput.addEventListener("change", () => {
+      localStorage.setItem("qut_qa_api_key", apiKeyInput.value.trim());
+      testConnection();
+    });
+
+    queryInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") runPipeline();
+    });
+
+    function setQuery(text) {
+      queryInput.value = text;
+      runPipeline();
+    }
+
+    async function testConnection() {
+      const url = baseUrlInput.value.trim();
+      const apiKey = apiKeyInput.value.trim();
+      connStatus.className = "badge badge-warning";
+      connStatus.textContent = "Testing...";
+
+      try {
+        const resp = await fetch("/api/check_connection", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ base_url: url, api_key: apiKey })
+        });
+        const data = await resp.json();
+        if (data.embedding_ok && data.systemone_ok) {
+          connStatus.className = "badge badge-success";
+          connStatus.textContent = "All Endpoints Ready";
+        } else if (data.embedding_ok) {
+          connStatus.className = "badge badge-warning";
+          connStatus.textContent = "Embedding OK, SystemOne Error";
+        } else {
+          connStatus.className = "badge badge-danger";
+          connStatus.textContent = "Endpoint Unreachable";
+        }
+      } catch (e) {
+        connStatus.className = "badge badge-danger";
+        connStatus.textContent = "Connection Error";
+      }
+    }
+
+    // Run connection test on load
+    testConnection();
+
+    function toggleStep(el) {
+      el.classList.toggle("open");
+    }
+
+    function toggleAllSteps(open) {
+      document.querySelectorAll(".step-card").forEach(c => {
+        if (open) c.classList.add("open");
+        else c.classList.remove("open");
+      });
+    }
+
+    async function runPipeline() {
+      const query = queryInput.value.trim();
+      const baseUrl = baseUrlInput.value.trim();
+      const apiKey = apiKeyInput.value.trim();
+      const topN = parseInt(topNSelect.value, 10);
+
+      if (!query) {
+        alert("لطفاً یک پرسش وارد کنید.");
+        return;
+      }
+
+      localStorage.setItem("qut_qa_base_url", baseUrl);
+      localStorage.setItem("qut_qa_api_key", apiKey);
+
+      btnRun.disabled = true;
+      btnRun.innerHTML = `<span class="spinner"></span> <span>در حال پردازش...</span>`;
+      stepsContainer.innerHTML = `
+        <div class="empty-state">
+          <span class="spinner" style="width: 28px; height: 28px; border-width: 3px; margin-bottom: 12px;"></span>
+          <p>در حال اجرای مراحل خط لوله...</p>
+        </div>
+      `;
+
+      try {
+        const resp = await fetch("/api/pipeline", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            query: query,
+            base_url: baseUrl,
+            api_key: apiKey,
+            top_n: topN
+          })
+        });
+
+        const data = await resp.json();
+        renderResults(data);
+      } catch (err) {
+        stepsContainer.innerHTML = `
+          <div class="step-card open" style="border-color: var(--danger);">
+            <div class="step-header">
+              <div class="step-title-group">
+                <span class="step-number" style="background: var(--danger);">!</span>
+                <span class="step-title">خطا در اجرای Pipeline</span>
+              </div>
+            </div>
+            <div class="step-content">
+              <p style="color: #f87171; margin-bottom: 10px;">${err.message}</p>
+              <p style="font-size: 0.85rem; color: var(--text-dim);">لطفاً از برقراری ارتباط سرور پایتون و در دسترس بودن آدرس Colab/Cloudflare اطمینان حاصل فرمایید.</p>
+            </div>
+          </div>
+        `;
+      } finally {
+        btnRun.disabled = false;
+        btnRun.innerHTML = `<span>اجرای Workflow</span>`;
+      }
+    }
+
+    function renderResults(data) {
+      if (!data.success) {
+        metricsRow.style.display = "none";
+        accordionControls.style.display = "none";
+        stepsContainer.innerHTML = `
+          <div class="step-card open" style="border-color: var(--danger);">
+            <div class="step-header">
+              <div class="step-title-group">
+                <span class="step-number" style="background: var(--danger);">!</span>
+                <span class="step-title">خطا در Step ${data.error_step || "Workflow"}</span>
+              </div>
+            </div>
+            <div class="step-content">
+              <p style="color: #f87171;">${data.error || "خطای ناشناخته رخ داد."}</p>
+              <div class="code-preview" style="margin-top: 12px;">
+                ${escapeHtml(JSON.stringify(data, null, 2))}
+              </div>
+            </div>
+          </div>
+        `;
+        return;
+      }
+
+      // Update metrics
+      metricsRow.style.display = "grid";
+      accordionControls.style.display = "flex";
+      document.getElementById("metricTime").textContent = `${data.total_elapsed_ms}ms`;
+      document.getElementById("metricHits").textContent = data.step2_search.count;
+      document.getElementById("metricThreads").textContent = data.step3_threads.thread_count;
+      document.getElementById("metricKept").textContent = data.final_kept_count;
+      document.getElementById("metricPruned").textContent = data.final_pruned_count;
+
+      const s1 = data.step1_embedding;
+      const s2 = data.step2_search;
+      const s3 = data.step3_threads;
+      const s4 = data.step4_decider;
+
+      let html = "";
+
+      // Step 1: Query Embedding
+      html += `
+        <div class="step-card open" id="step1Card">
+          <div class="step-header" onclick="toggleStep(document.getElementById('step1Card'))">
+            <div class="step-title-group">
+              <span class="step-number">1</span>
+              <span class="step-title">تولید Embedding پرسش (Diba-Embed)</span>
+            </div>
+            <div class="step-badges">
+              <span class="badge badge-success">${s1.elapsed_ms}ms</span>
+              <span class="badge badge-info">${s1.dimension} dimensions</span>
+              <svg class="chevron" viewBox="0 0 20 20" fill="currentColor">
+                <path fill-rule="evenodd" d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z" clip-rule="evenodd"/>
+              </svg>
+            </div>
+          </div>
+          <div class="step-content">
+            <p style="font-size: 0.85rem; color: var(--text-dim); margin-bottom: 10px;">
+              اندپوینت استفاده‌شده: <code style="color: #60a5fa; direction: ltr; display: inline-block;">${s1.endpoint_used}</code>
+            </p>
+            <p style="font-size: 0.88rem; margin-bottom: 8px;">پیش‌نمایش ۵ درایه اول بردار نرمال‌شده:</p>
+            <div class="code-preview">
+              [${(s1.preview || []).map(v => v.toFixed(6)).join(", ")} ...]
+            </div>
+          </div>
+        </div>
+      `;
+
+      // Step 2: Semantic Vector Search
+      let tableRows = s2.hits.map((h, i) => {
+        const pct = Math.round(h.similarity * 100);
+        return `
+          <tr>
+            <td style="text-align: center; color: var(--text-dim);">${i + 1}</td>
+            <td>
+              <div class="score-bar">
+                <span>${h.similarity.toFixed(4)}</span>
+                <div class="score-fill" style="width: ${pct}px;"></div>
+              </div>
+            </td>
+            <td style="font-family: var(--font-mono); color: #c084fc;">#${h.id}</td>
+            <td style="color: var(--text-dim); font-size: 0.8rem;">${h.date}</td>
+            <td style="color: #93c5fd; font-weight: 500;">${escapeHtml(h.sender_name)}</td>
+            <td style="font-family: var(--font-mono); color: #fbbf24;">${h.reply_root_id ? '#' + h.reply_root_id : '<span style="color: var(--text-dim)">Standalone</span>'}</td>
+            <td style="max-width: 420px;">${escapeHtml(h.text)}</td>
+          </tr>
+        `;
+      }).join("");
+
+      html += `
+        <div class="step-card open" id="step2Card">
+          <div class="step-header" onclick="toggleStep(document.getElementById('step2Card'))">
+            <div class="step-title-group">
+              <span class="step-number">2</span>
+              <span class="step-title">جستجوی شباهت کسینوسی در PostgreSQL (pgvector HNSW)</span>
+            </div>
+            <div class="step-badges">
+              <span class="badge badge-success">${s2.elapsed_ms}ms</span>
+              <span class="badge badge-info">${s2.count} کاندید برتر</span>
+              <svg class="chevron" viewBox="0 0 20 20" fill="currentColor">
+                <path fill-rule="evenodd" d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z" clip-rule="evenodd"/>
+              </svg>
+            </div>
+          </div>
+          <div class="step-content">
+            <div class="data-table-wrapper">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th style="width: 40px; text-align: center;">#</th>
+                    <th>شباهت (Score)</th>
+                    <th>Message ID</th>
+                    <th>تاریخ</th>
+                    <th>فرستنده</th>
+                    <th>Reply Root</th>
+                    <th>متن پیام</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${tableRows}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      `;
+
+      // Step 3: Conversation Thread Reconstruction
+      let threadsHtml = s3.threads.map(t => {
+        let msgList = t.messages.map(m => `
+          <div class="chat-bubble ${m.is_semantic_hit ? 'is-hit' : ''}">
+            <div class="chat-bubble-meta">
+              <span class="chat-bubble-sender">
+                ${escapeHtml(m.sender)}
+                ${m.is_semantic_hit ? '<span class="badge badge-info" style="margin-right: 6px;">🎯 تطابق معنایی</span>' : ''}
+              </span>
+              <span>
+                ${m.reply_to ? `<span style="margin-left: 8px;">در پاسخ به #${m.reply_to}</span>` : ''}
+                <span>${m.date} | #${m.id}</span>
+              </span>
+            </div>
+            <div class="chat-bubble-text">${escapeHtml(m.text)}</div>
+          </div>
+        `).join("");
+
+        return `
+          <div class="thread-card">
+            <div class="thread-header">
+              <div>
+                <strong style="color: #60a5fa; font-size: 0.98rem;">گفتگوی #${t.root_id}</strong>
+                <span class="badge badge-muted" style="margin-right: 8px;">${t.message_count} پیام در زنجیره</span>
+              </div>
+              <div>
+                <span class="badge badge-success">بالاترین شباهت: ${t.best_similarity.toFixed(4)}</span>
+              </div>
+            </div>
+            <div class="thread-messages">
+              ${msgList}
+            </div>
+            <details style="margin-top: 14px;">
+              <summary style="font-size: 0.78rem; color: var(--text-dim); cursor: pointer;">مشاهده متن یکپارچه ارسالی به مدل</summary>
+              <div class="code-preview" style="margin-top: 8px;">${escapeHtml(t.combined_text)}</div>
+            </details>
+          </div>
+        `;
+      }).join("");
+
+      html += `
+        <div class="step-card open" id="step3Card">
+          <div class="step-header" onclick="toggleStep(document.getElementById('step3Card'))">
+            <div class="step-title-group">
+              <span class="step-number">3</span>
+              <span class="step-title">بازسازی کامل گفتگوها بر اساس reply_root_id</span>
+            </div>
+            <div class="step-badges">
+              <span class="badge badge-success">${s3.elapsed_ms}ms</span>
+              <span class="badge badge-info">${s3.thread_count} گفتگو تشکیل شد</span>
+              <svg class="chevron" viewBox="0 0 20 20" fill="currentColor">
+                <path fill-rule="evenodd" d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z" clip-rule="evenodd"/>
+              </svg>
+            </div>
+          </div>
+          <div class="step-content">
+            ${threadsHtml}
+          </div>
+        </div>
+      `;
+
+      // Step 4: Decider / Pruning Model
+      let deciderList = (s4.decisions || []).map((dec, idx) => {
+        const isKept = dec.is_relevant;
+        const statusClass = isKept ? "kept" : "pruned";
+        const pillText = isKept ? "تأییدشده (KEPT)" : "هرس‌شده (PRUNED)";
+
+        return `
+          <div class="decider-card ${statusClass}">
+            <div class="decider-top">
+              <div>
+                <strong style="color: #e2e8f0;">ارزیابی گفتگوی #${dec.root_id}</strong>
+                <span class="badge ${isKept ? 'badge-success' : 'badge-danger'}" style="margin-right: 8px;">
+                  اطمینان: ${Math.round((dec.confidence || 0) * 100)}%
+                </span>
+              </div>
+              <span class="verdict-pill ${statusClass}">${pillText}</span>
+            </div>
+
+            <div class="name-alert">
+              <span>⚠️ <strong>بررسی هویت و نام:</strong> ${escapeHtml(dec.reason || "بررسی دقیق تطابق شخص و مفید بودن محتوا")}</span>
+            </div>
+
+            <details style="margin-top: 10px;">
+              <summary style="font-size: 0.78rem; color: var(--text-dim); cursor: pointer;">
+                مشاهده پرامپت ارسالی و پاسخ خام مدل (/v1/systemone)
+              </summary>
+              <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 8px;">
+                <div>
+                  <div style="font-size: 0.75rem; color: var(--text-muted); margin-bottom: 4px;">Payload Sent:</div>
+                  <div class="code-preview">${escapeHtml(JSON.stringify(dec.payload_sent, null, 2))}</div>
+                </div>
+                <div>
+                  <div style="font-size: 0.75rem; color: var(--text-muted); margin-bottom: 4px;">Model Response:</div>
+                  <div class="code-preview">${escapeHtml(JSON.stringify(dec.raw_response || dec.error, null, 2))}</div>
+                </div>
+              </div>
+            </details>
+          </div>
+        `;
+      }).join("");
+
+      html += `
+        <div class="step-card open" id="step4Card">
+          <div class="step-header" onclick="toggleStep(document.getElementById('step4Card'))">
+            <div class="step-title-group">
+              <span class="step-number">4</span>
+              <span class="step-title">مدل تصمیم‌گیرنده و هرس گفتگوها (/v1/systemone)</span>
+            </div>
+            <div class="step-badges">
+              <span class="badge badge-success">${s4.elapsed_ms}ms</span>
+              <span class="badge badge-success">${s4.kept_count} Kept</span>
+              <span class="badge badge-danger">${s4.pruned_count} Pruned</span>
+              <svg class="chevron" viewBox="0 0 20 20" fill="currentColor">
+                <path fill-rule="evenodd" d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z" clip-rule="evenodd"/>
+              </svg>
+            </div>
+          </div>
+          <div class="step-content">
+            <p style="font-size: 0.85rem; color: var(--text-dim); margin-bottom: 14px;">
+              مدل ارزیاب با دقت بالا تفاوت اسامی (مثلاً استاد یا درس با نام مشابه) و میزان مفید بودن اطلاعات گفتگو را بررسی کرده و گفتگوهای نامرتبط را حذف می‌کند.
+            </p>
+            ${deciderList}
+          </div>
+        </div>
+      `;
+
+      // Step 5: Final Result (Kept Conversations)
+      let keptList = (s4.kept_threads || []).map(k => {
+        const t = k.thread;
+        const msgList = t.messages.map(m => `
+          <div class="chat-bubble ${m.is_semantic_hit ? 'is-hit' : ''}">
+            <div class="chat-bubble-meta">
+              <span class="chat-bubble-sender">${escapeHtml(m.sender)}</span>
+              <span>${m.date} | #${m.id}</span>
+            </div>
+            <div class="chat-bubble-text">${escapeHtml(m.text)}</div>
+          </div>
+        `).join("");
+
+        return `
+          <div class="thread-card" style="border-color: rgba(16, 185, 129, 0.4);">
+            <div class="thread-header">
+              <div>
+                <strong style="color: #34d399; font-size: 1rem;">✅ گفتگوی تأییدشده #${t.root_id}</strong>
+                <span class="badge badge-muted" style="margin-right: 8px;">${t.message_count} پیام</span>
+              </div>
+              <span class="badge badge-success">شباهت: ${t.best_similarity.toFixed(4)}</span>
+            </div>
+            <div class="thread-messages">
+              ${msgList}
+            </div>
+          </div>
+        `;
+      }).join("");
+
+      if (!keptList) {
+        keptList = `<p style="color: #f87171; text-align: center; padding: 20px;">هیچ گفتگویی پس از ارزیابی مدل تصمیم‌گیرنده تأیید نشد (تمام کاندیدها به دلیل عدم تطابق نام یا فاقد اطلاعات بودن هرس شدند).</p>`;
+      }
+
+      html += `
+        <div class="step-card open" id="step5Card" style="border-color: rgba(16, 185, 129, 0.6);">
+          <div class="step-header" onclick="toggleStep(document.getElementById('step5Card'))" style="background: rgba(6, 78, 59, 0.15);">
+            <div class="step-title-group">
+              <span class="step-number" style="background: var(--success);">5</span>
+              <span class="step-title" style="color: #34d399;">نتیجه نهایی: گفتگوهای مرتبط و تأییدشده</span>
+            </div>
+            <div class="step-badges">
+              <span class="badge badge-success">${s4.kept_count} گفتگو آماده استفاده</span>
+              <svg class="chevron" viewBox="0 0 20 20" fill="currentColor">
+                <path fill-rule="evenodd" d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z" clip-rule="evenodd"/>
+              </svg>
+            </div>
+          </div>
+          <div class="step-content">
+            ${keptList}
+          </div>
+        </div>
+      `;
+
+      stepsContainer.innerHTML = html;
+    }
+
+    function escapeHtml(str) {
+      if (!str) return "";
+      return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#039;");
+    }
+  </script>
+</body>
+</html>

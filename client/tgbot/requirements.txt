@@ -1,0 +1,11 @@
+aiogram>=3.13.0
+taskiq>=0.11.0
+taskiq-redis>=0.5.0
+taskiq-dashboard>=0.5.2
+tortoise-orm>=1.1.8
+aerich>=0.10.1
+asyncpg>=0.29.0
+redis>=5.0.0
+aiohttp>=3.10.0
+pydantic>=2.0.0
+pydantic-settings>=2.0.0
