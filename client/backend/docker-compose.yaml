@@ -154,3 +154,5 @@ volumes:
   redis_data:
   mizan_models:
   diba_models:
+  letsencrypt:
+  certbot-www:
