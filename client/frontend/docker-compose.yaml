@@ -18,8 +18,8 @@ services:
       TASKIQ_DASHBOARD__POSTGRES__PASSWORD: postgres
       TASKIQ_DASHBOARD__POSTGRES__DATABASE: taskiq_dashboard
       TASKIQ_DASHBOARD__API__TOKEN: ${TASKIQ_DASHBOARD_TOKEN:-changeme}
-      # Tells the dashboard it lives under /dashboard/ so asset URLs are correct
-      TASKIQ_DASHBOARD__API__ROOT_PATH: /dashboard
+      # Tells the dashboard it lives under /taskiq/ so asset URLs are correct
+      TASKIQ_DASHBOARD__API__ROOT_PATH: /taskiq
     expose:
       - "8000"
     networks:

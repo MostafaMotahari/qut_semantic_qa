@@ -53,7 +53,9 @@ llama.cpp/
 !.env.example
 !.env.template
 .htpasswd
+!.htpasswd.example
 /client/backend/nginx/.htpasswd
+!/client/backend/nginx/.htpasswd.example
 /client/proxy/accounts.json
 valid_proxies.txt
 *proxies*.txt
