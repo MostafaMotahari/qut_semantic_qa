@@ -133,7 +133,7 @@ services:
     container_name: data-migration
     restart: unless-stopped
     environment:
-      DATABASE_URL: "postgresql://postgres:postgres@postgres:5432/mydb"
+      DATABASE_URL: "postgresql://postgres:postgres@postgres:5432/datasets"
       AUTH_TOKEN: "${DATA_MIGRATION_AUTH_TOKEN:?Set DATA_MIGRATION_AUTH_TOKEN in .env}"
     expose:
       - "8000"

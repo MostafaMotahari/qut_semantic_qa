@@ -41,7 +41,7 @@ import httpx
 
 SOURCE_DB_URL = os.environ.get(
     "SOURCE_DB_URL",
-    "postgresql://postgres:postgres@localhost:5432/mydb",
+    "postgresql://postgres:postgres@localhost:5432/datasets",
 )
 TARGET_API_URL = os.environ.get(
     "TARGET_API_URL",
