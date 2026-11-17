@@ -9,7 +9,7 @@ services:
     container_name: postgres
     restart: unless-stopped
     environment:
-      POSTGRES_DB: mydb          # semantic-QA DB (backend)
+      POSTGRES_DB: datasets          # semantic-QA DB (backend)
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
     ports:
@@ -113,6 +113,37 @@ services:
       - "8080"
     networks:
       - infra
+
+  # ── Data Migration API ──────────────────────────────────────────────────
+  # Chunked bulk-ingest endpoints for transferring data into the QUT
+  # Semantic QA database.  Authenticates every request with a Bearer token
+  # read from the AUTH_TOKEN environment variable.
+  #   POST /ingest/users
+  #   POST /ingest/messages
+  #   POST /ingest/contacts
+  #   POST /ingest/message-relations
+  #   POST /ingest/reset-sequences
+  #   GET  /health
+  # Internal only: exposed on `infra` network as http://data-migration:8000
+
+  data-migration:
+    build:
+      context: ./data-migration
+      dockerfile: Dockerfile
+    container_name: data-migration
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: "postgresql://postgres:postgres@postgres:5432/mydb"
+      AUTH_TOKEN: "${DATA_MIGRATION_AUTH_TOKEN:?Set DATA_MIGRATION_AUTH_TOKEN in .env}"
+    expose:
+      - "8000"
+    ports:
+      - "127.0.0.1:8100:8000"
+    networks:
+      - infra
+    depends_on:
+      postgres:
+        condition: service_healthy
 
   # ── Diba-Embed Model (CPU) ────────────────────────────────────────────────
   # HuggingFace: https://huggingface.co/Dibachain/Diba-Embed

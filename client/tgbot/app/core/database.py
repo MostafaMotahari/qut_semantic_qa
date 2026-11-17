@@ -15,6 +15,7 @@ TORTOISE_ORM = {
             "models": [
                 "app.models.user",
                 "app.models.query_log",
+                "app.models.conversation",
                 "aerich.models",
             ],
             "default_connection": "default",
