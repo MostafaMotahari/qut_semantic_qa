@@ -19,7 +19,20 @@ docker compose up -d --build data-migration
 curl http://127.0.0.1:8100/health
 ```
 
-The service is accessible at **`127.0.0.1:8100`** (not exposed publicly).
+The service is accessible locally at **`127.0.0.1:8100`** and externally through Nginx at:
+**`https://qut.mousiol.ir/data-migration/`**
+
+### Nginx Routing
+
+The reverse proxy routes `/data-migration/` to the container:
+- `https://qut.mousiol.ir/data-migration/health` → `GET /health`
+- `https://qut.mousiol.ir/data-migration/ingest/users` → `POST /ingest/users`
+- `https://qut.mousiol.ir/data-migration/ingest/messages` → `POST /ingest/messages`
+- `https://qut.mousiol.ir/data-migration/ingest/contacts` → `POST /ingest/contacts`
+- `https://qut.mousiol.ir/data-migration/ingest/message-relations` → `POST /ingest/message-relations`
+- `https://qut.mousiol.ir/data-migration/ingest/reset-sequences` → `POST /ingest/reset-sequences`
+
+`client_max_body_size` is set to `100M` and timeout to `300s` to support large vector chunks.
 
 ---
 
