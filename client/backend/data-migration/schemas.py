@@ -4,6 +4,7 @@ Every field mirrors the Postgres column name, type, and nullability.
 """
 
 from datetime import datetime
+from typing import Any
 from pydantic import BaseModel
 
 
@@ -27,7 +28,7 @@ class MessageRow(BaseModel):
     edited: datetime | None = None
     edited_unixtime: str | None = None
     text: str | None = None
-    text_entities: dict | list | None = None
+    text_entities: Any = None
     normalized_text: str | None = None
     embedding: list[float] | None = None
     forwarded_from: str | None = None
@@ -35,7 +36,7 @@ class MessageRow(BaseModel):
     like_reactions: int = 0
     dislike_reactions: int = 0
     heart_reactions: int = 0
-    poll: dict | list | None = None
+    poll: Any = None
     reply_to_message_id: int | None = None
     user_id: int | None = None
     reply_root_id: int | None = None

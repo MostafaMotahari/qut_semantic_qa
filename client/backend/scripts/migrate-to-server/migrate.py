@@ -41,7 +41,7 @@ import httpx
 
 SOURCE_DB_URL = os.environ.get(
     "SOURCE_DB_URL",
-    "postgresql://postgres:postgres@localhost:5432/datasets",
+    "postgresql://postgres:postgres@localhost:5432/mydb",
 )
 TARGET_API_URL = os.environ.get(
     "TARGET_API_URL",
@@ -111,6 +111,23 @@ def _dt_iso(dt: datetime | None) -> str | None:
     return dt.isoformat()
 
 
+def _parse_json(val) -> dict | list | None:
+    """Parse JSON string (from asyncpg jsonb column) into Python object."""
+    if val is None:
+        return None
+    if isinstance(val, (dict, list)):
+        return val
+    if isinstance(val, str):
+        stripped = val.strip()
+        if not stripped:
+            return None
+        try:
+            return json.loads(stripped)
+        except Exception:
+            return None
+    return val
+
+
 # ── Progress display ────────────────────────────────────────────────────────
 
 def _progress(table: str, sent: int, total: int, *, done: bool = False) -> None:
@@ -175,7 +192,8 @@ async def _read_messages(
         d["date"] = _dt_iso(d["date"])
         d["edited"] = _dt_iso(d["edited"])
         d["embedding"] = _parse_vector(d["embedding"])
-        # text_entities & poll are already decoded from JSONB by asyncpg
+        d["text_entities"] = _parse_json(d["text_entities"])
+        d["poll"] = _parse_json(d["poll"])
         out.append(d)
     return out
 

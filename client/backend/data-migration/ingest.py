@@ -38,6 +38,9 @@ def _vec_to_text(v: list[float] | None) -> str | None:
 def _json_dump(v) -> str | None:
     if v is None:
         return None
+    if isinstance(v, str):
+        v = v.strip()
+        return v if v else None
     return json.dumps(v)
 
 
