@@ -2,7 +2,7 @@
 Centralised settings — loaded from environment variables (or .env).
 """
 
-from pydantic import Field
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -63,9 +63,51 @@ class Settings(BaseSettings):
         "http://ibnsina-chat:8080/v1/chat/completions",
         alias="IBNSINA_CHAT_URL",
     )
+    ibnsina_chat_model: str = Field(
+        "ibnsina-3b",
+        validation_alias=AliasChoices("IBNSINA_CHAT_MODEL", "CHAT_MODEL", "LLM_MODEL"),
+    )
 
-    # ── Optional API Key for model endpoints (e.g. Cloudflare / Colab) ───────
-    api_key: str | None = Field(None, alias="API_KEY")
+    # ── Search & Retrieval Settings ──────────────────────────────────────────
+    top_n_results: int = Field(
+        5,
+        validation_alias=AliasChoices("TOP_N_RESULTS", "TOP_N", "VECTOR_SEARCH_LIMIT", "SEARCH_TOP_N"),
+    )
+
+    # ── Optional API Keys for Pipelines (external APIs or proxies) ───────────
+    # All are nullable; local CPU containers require no key.
+    diba_embed_api_key: str | None = Field(
+        None,
+        validation_alias=AliasChoices("DIBA_EMBED_API_KEY", "EMBED_API_KEY", "EMBEDDER_API_KEY"),
+    )
+    mizan_decider_api_key: str | None = Field(
+        None,
+        validation_alias=AliasChoices("MIZAN_DECIDER_API_KEY", "DECIDER_API_KEY"),
+    )
+    ibnsina_chat_api_key: str | None = Field(
+        None,
+        validation_alias=AliasChoices("IBNSINA_CHAT_API_KEY", "CHAT_API_KEY", "TEXT_GEN_API_KEY", "LLM_API_KEY", "OPENAI_API_KEY"),
+    )
+    # Global fallback API key if individual ones are not set
+    api_key: str | None = Field(
+        None,
+        validation_alias=AliasChoices("API_KEY", "GLOBAL_API_KEY"),
+    )
+
+    @property
+    def effective_embed_api_key(self) -> str | None:
+        """API key for the embedding pipeline, falling back to global api_key."""
+        return self.diba_embed_api_key or self.api_key
+
+    @property
+    def effective_decider_api_key(self) -> str | None:
+        """API key for the decider pipeline, falling back to global api_key."""
+        return self.mizan_decider_api_key or self.api_key
+
+    @property
+    def effective_chat_api_key(self) -> str | None:
+        """API key for the text generation pipeline, falling back to global api_key."""
+        return self.ibnsina_chat_api_key or self.api_key
 
     @property
     def db_url(self) -> str:

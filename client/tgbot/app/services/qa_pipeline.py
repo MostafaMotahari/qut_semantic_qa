@@ -31,10 +31,15 @@ def _fmt_vector(vec: list[float]) -> str:
     return "[" + ",".join(map(str, vec)) + "]"
 
 
-def _build_headers() -> dict[str, str]:
+def _build_headers(api_key: str | None = None) -> dict[str, str]:
     headers = {"Content-Type": "application/json"}
-    if settings.api_key:
-        headers["X-API-Key"] = settings.api_key.strip()
+    if api_key:
+        key = api_key.strip()
+        headers["X-API-Key"] = key
+        if key.startswith("Bearer "):
+            headers["Authorization"] = key
+        else:
+            headers["Authorization"] = f"Bearer {key}"
     return headers
 
 
@@ -44,6 +49,7 @@ async def embed_query(
     session: aiohttp.ClientSession,
     query: str,
     *,
+    api_key: str | None = None,
     timeout_sec: float = 60.0,
 ) -> dict[str, Any]:
     """Call diba-embed to get a 1024-dim vector for *query*."""
@@ -58,7 +64,8 @@ async def embed_query(
         endpoints = [f"{base_url}/v1/embeddings", f"{base_url}/v1/embedding", base_url]
 
     payload = {"input": query, "input_type": "query", "normalize": True}
-    headers = _build_headers()
+    effective_key = api_key if api_key is not None else settings.effective_embed_api_key
+    headers = _build_headers(effective_key)
 
     t0 = time.time()
     last_error = None
@@ -101,9 +108,12 @@ async def embed_query(
 async def search_vector_db(
     embedding: list[float],
     *,
-    limit: int = 5,
+    limit: int | None = None,
 ) -> dict[str, Any]:
     """Search top-N messages in the AI data DB via pgvector cosine distance."""
+    if limit is None:
+        limit = settings.top_n_results
+
     t0 = time.time()
     conn = Tortoise.get_connection("ai_data")
     vec_str = _fmt_vector(embedding)
@@ -329,6 +339,7 @@ async def _evaluate_thread(
     query: str,
     thread: dict[str, Any],
     *,
+    api_key: str | None = None,
     timeout_sec: float = 60.0,
 ) -> dict[str, Any]:
     """Send one thread to mizan-decider /v1/systemone."""
@@ -336,7 +347,8 @@ async def _evaluate_thread(
     if not url.endswith("/v1/systemone"):
         url = f"{url}/v1/systemone"
 
-    headers = _build_headers()
+    effective_key = api_key if api_key is not None else settings.effective_decider_api_key
+    headers = _build_headers(effective_key)
     payload = _build_decider_payload(query, thread["combined_text"])
 
     t0 = time.time()
@@ -373,6 +385,7 @@ async def prune_threads(
     query: str,
     threads: list[dict[str, Any]],
     *,
+    api_key: str | None = None,
     max_concurrency: int = 4,
 ) -> dict[str, Any]:
     """Evaluate all threads concurrently with the decider model."""
@@ -381,7 +394,7 @@ async def prune_threads(
 
     async def _bound(t: dict) -> dict:
         async with sem:
-            return await _evaluate_thread(session, query, t)
+            return await _evaluate_thread(session, query, t, api_key=api_key)
 
     decisions = await asyncio.gather(*[_bound(t) for t in threads])
 
@@ -402,20 +415,21 @@ async def prune_threads(
     }
 
 
-# ── Step 5: Answer Generation (IbnSina) ──────────────────────────────────────
+# ── Step 5: Answer Generation (IbnSina / External LLM) ───────────────────────
 
 async def generate_answer(
     session: aiohttp.ClientSession,
     query: str,
     kept_threads: list[dict[str, Any]],
     *,
+    api_key: str | None = None,
+    model_name: str | None = None,
     timeout_sec: float = 180.0,
 ) -> dict[str, Any]:
     """
-    Generate the final summary and answer using IbnSina-3B chat model (/v1/chat/completions).
+    Generate the final summary and answer using IbnSina-3B or external chat model (/v1/chat/completions).
     Uses a simple prompt instructing the model to summarize and answer the user query based
-    on the retrieved conversation threads. Context is trimmed to fit within the model's 2048
-    context window.
+    on the retrieved conversation threads. Context is trimmed to fit within the model's context window.
     """
     url = settings.ibnsina_chat_url.rstrip("/")
     if not url.endswith("/chat/completions"):
@@ -424,7 +438,8 @@ async def generate_answer(
         else:
             url = f"{url}/v1/chat/completions"
 
-    headers = _build_headers()
+    effective_key = api_key if api_key is not None else settings.effective_chat_api_key
+    headers = _build_headers(effective_key)
 
     system_prompt = (
         "شما یک دستیار هوشمند و راهنمای دانشجویی دانشگاه صنعتی قم (QUT) هستید. "
@@ -449,8 +464,9 @@ async def generate_answer(
         "لطفاً با توجه به گفتگوهای فوق، یک پاسخ و جمع‌بندی خلاصه، دقیق و روان (حداکثر ۲ یا ۳ بند کوتاه) برای پرسش کاربر بنویسید."
     )
 
+    effective_model = model_name or settings.ibnsina_chat_model
     payload = {
-        "model": "ibnsina-3b",
+        "model": effective_model,
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
@@ -476,7 +492,7 @@ async def generate_answer(
                     return {
                         "success": True,
                         "answer": answer_text,
-                        "model": data.get("model", "ibnsina-3b"),
+                        "model": data.get("model", effective_model),
                         "elapsed_ms": elapsed,
                     }
                 return {
@@ -488,7 +504,7 @@ async def generate_answer(
                 text = await resp.text()
                 return {
                     "success": False,
-                    "error": f"HTTP {resp.status} from ibnsina: {text[:200]}",
+                    "error": f"HTTP {resp.status} from chat model: {text[:200]}",
                     "elapsed_ms": elapsed,
                 }
     except Exception as exc:
@@ -504,23 +520,28 @@ async def generate_answer(
 async def run_qa_pipeline(
     query: str,
     *,
-    top_n: int = 5,
+    top_n: int | None = None,
+    embed_api_key: str | None = None,
+    decider_api_key: str | None = None,
+    chat_api_key: str | None = None,
+    chat_model: str | None = None,
 ) -> dict[str, Any]:
     """
     Execute the full retrieval + pruning + answer generation pipeline:
-      1) embed query
-      2) vector search
-      3) thread reconstruction
-      4) decider prune
-      5) generate answer via IbnSina chat model
+      1) embed query (Diba)
+      2) vector search (top_n cosine similarity in PostgreSQL pgvector)
+      3) thread reconstruction (reply_root_id)
+      4) decider prune (Mizan choice model)
+      5) generate answer via chat model (IbnSina or external LLM)
 
     Returns a dict with all step results, including the final generated answer.
     """
     total_t0 = time.time()
+    effective_top_n = top_n if top_n is not None else settings.top_n_results
 
     async with aiohttp.ClientSession() as session:
-        # Step 1
-        step1 = await embed_query(session, query)
+        # Step 1: Embed query
+        step1 = await embed_query(session, query, api_key=embed_api_key)
         if not step1["success"]:
             return {
                 "success": False,
@@ -530,8 +551,8 @@ async def run_qa_pipeline(
                 "total_elapsed_ms": round((time.time() - total_t0) * 1000, 2),
             }
 
-        # Step 2
-        step2 = await search_vector_db(step1["embedding"], limit=top_n)
+        # Step 2: Vector search with configurable top_n
+        step2 = await search_vector_db(step1["embedding"], limit=effective_top_n)
         if step2["count"] == 0:
             return {
                 "success": True,
@@ -547,15 +568,22 @@ async def run_qa_pipeline(
                 "total_elapsed_ms": round((time.time() - total_t0) * 1000, 2),
             }
 
-        # Step 3
+        # Step 3: Thread reconstruction
         step3 = await reconstruct_threads(step2["hits"])
 
-        # Step 4
-        step4 = await prune_threads(session, query, step3["threads"])
+        # Step 4: Decider pruning with Persian name verification
+        step4 = await prune_threads(session, query, step3["threads"], api_key=decider_api_key)
 
-        # Step 5: Answer generation using IbnSina
+        # Step 5: Answer generation using IbnSina or external chat model
         if step4["kept_count"] > 0:
-            step5 = await generate_answer(session, query, step4["kept_threads"], timeout_sec=180.0)
+            step5 = await generate_answer(
+                session,
+                query,
+                step4["kept_threads"],
+                api_key=chat_api_key,
+                model_name=chat_model,
+                timeout_sec=180.0,
+            )
             if not step5["success"]:
                 # Graceful fallback: model unreachable but threads are available
                 step5["answer"] = (

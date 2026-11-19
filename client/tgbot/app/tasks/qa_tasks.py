@@ -83,7 +83,7 @@ async def process_question(
 
     try:
         # Run the full retrieval + pruning pipeline.
-        result = await run_qa_pipeline(query=question, top_n=5)
+        result = await run_qa_pipeline(query=question)
 
         if not result["success"]:
             error_msg = result.get("error", "خطای ناشناخته")
