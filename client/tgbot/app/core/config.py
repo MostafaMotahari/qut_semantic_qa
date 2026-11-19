@@ -58,14 +58,14 @@ class Settings(BaseSettings):
         alias="DIBA_EMBED_URL",
     )
 
-    # ── IbnSina-3B Chat Model (internal CPU endpoint, OpenAI schema) ─────────
-    ibnsina_chat_url: str = Field(
+    # ── Text Generation / Chat Model (OpenAI schema, local CPU or external LLM) ──
+    chat_url: str = Field(
         "http://ibnsina-chat:8080/v1/chat/completions",
-        alias="IBNSINA_CHAT_URL",
+        validation_alias=AliasChoices("CHAT_URL", "CHAT_MODEL_URL", "LLM_URL", "TEXT_GEN_URL", "IBNSINA_CHAT_URL"),
     )
-    ibnsina_chat_model: str = Field(
+    chat_model: str = Field(
         "ibnsina-3b",
-        validation_alias=AliasChoices("IBNSINA_CHAT_MODEL", "CHAT_MODEL", "LLM_MODEL"),
+        validation_alias=AliasChoices("CHAT_MODEL", "CHAT_MODEL_NAME", "LLM_MODEL", "IBNSINA_CHAT_MODEL"),
     )
 
     # ── Search & Retrieval Settings ──────────────────────────────────────────
@@ -84,15 +84,30 @@ class Settings(BaseSettings):
         None,
         validation_alias=AliasChoices("MIZAN_DECIDER_API_KEY", "DECIDER_API_KEY"),
     )
-    ibnsina_chat_api_key: str | None = Field(
+    chat_api_key: str | None = Field(
         None,
-        validation_alias=AliasChoices("IBNSINA_CHAT_API_KEY", "CHAT_API_KEY", "TEXT_GEN_API_KEY", "LLM_API_KEY", "OPENAI_API_KEY"),
+        validation_alias=AliasChoices("CHAT_API_KEY", "CHAT_MODEL_API_KEY", "LLM_API_KEY", "TEXT_GEN_API_KEY", "OPENAI_API_KEY", "IBNSINA_CHAT_API_KEY"),
     )
     # Global fallback API key if individual ones are not set
     api_key: str | None = Field(
         None,
         validation_alias=AliasChoices("API_KEY", "GLOBAL_API_KEY"),
     )
+
+    @property
+    def ibnsina_chat_url(self) -> str:
+        """Backward-compatibility alias for chat_url."""
+        return self.chat_url
+
+    @property
+    def ibnsina_chat_model(self) -> str:
+        """Backward-compatibility alias for chat_model."""
+        return self.chat_model
+
+    @property
+    def ibnsina_chat_api_key(self) -> str | None:
+        """Backward-compatibility alias for chat_api_key."""
+        return self.chat_api_key
 
     @property
     def effective_embed_api_key(self) -> str | None:
@@ -107,7 +122,7 @@ class Settings(BaseSettings):
     @property
     def effective_chat_api_key(self) -> str | None:
         """API key for the text generation pipeline, falling back to global api_key."""
-        return self.ibnsina_chat_api_key or self.api_key
+        return self.chat_api_key or self.api_key
 
     @property
     def db_url(self) -> str:
@@ -129,12 +144,17 @@ class Settings(BaseSettings):
         return f"redis://{auth}{self.redis_host}:{self.redis_port}"
 
     @property
-    def ibnsina_base_url(self) -> str:
-        """Base URL for OpenAI SDK client (e.g. http://ibnsina-chat:8080/v1)."""
-        url = self.ibnsina_chat_url.rstrip("/")
+    def chat_base_url(self) -> str:
+        """Base URL for OpenAI SDK client (e.g. http://ibnsina-chat:8080/v1 or https://api.openai.com/v1)."""
+        url = self.chat_url.rstrip("/")
         if url.endswith("/chat/completions"):
             return url[:-len("/chat/completions")]
         return url
+
+    @property
+    def ibnsina_base_url(self) -> str:
+        """Backward-compatibility alias for chat_base_url."""
+        return self.chat_base_url
 
 
 # Single shared instance — import this everywhere.

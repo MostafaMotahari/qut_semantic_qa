@@ -1,15 +1,14 @@
 """
 QA Pipeline — runs the full semantic search and pruning workflow.
 
-Steps:
+Matches client/backend/pipeline/workflow.py:
   1. Embed the user query via diba-embed  (/v1/embeddings)
   2. Search the archive vector DB via pgvector (cosine distance)
   3. Reconstruct conversation threads via reply_root_id
   4. Prune with the mizan-decider choice model  (/v1/systemone)
 
 This module talks directly to the AI data database (``ai_data`` connection)
-and to the diba-embed / mizan-decider HTTP endpoints — no dependency on the
-backend service.
+and to the diba-embed / mizan-decider HTTP endpoints.
 """
 
 import asyncio
@@ -35,11 +34,11 @@ def _build_headers(api_key: str | None = None) -> dict[str, str]:
     headers = {"Content-Type": "application/json"}
     if api_key:
         key = api_key.strip()
-        headers["X-API-Key"] = key
-        if key.startswith("Bearer "):
-            headers["Authorization"] = key
-        else:
-            headers["Authorization"] = f"Bearer {key}"
+        if key:
+            if key.startswith("Bearer "):
+                headers["Authorization"] = key
+            else:
+                headers["Authorization"] = f"Bearer {key}"
     return headers
 
 
@@ -239,7 +238,7 @@ async def reconstruct_threads(hits: list[dict[str, Any]]) -> dict[str, Any]:
     return {"threads": threads, "thread_count": len(threads), "elapsed_ms": round((time.time() - t0) * 1000, 2)}
 
 
-# ── Step 4: Decider Pruning ──────────────────────────────────────────────────
+# ── Step 4: Decider Pruning (/v1/systemone) ──────────────────────────────────
 
 def _build_decider_payload(query: str, conversation_text: str) -> dict[str, Any]:
     """Build /v1/systemone request body with strict Persian name-matching criteria."""
@@ -363,20 +362,43 @@ async def _evaluate_thread(
             if resp.status == 200:
                 raw = await resp.json()
                 parsed = _parse_decider_response(raw)
-                return {"success": True, "root_id": thread["root_id"], "elapsed_ms": elapsed, **parsed}
+                return {
+                    "success": True,
+                    "root_id": thread["root_id"],
+                    "elapsed_ms": elapsed,
+                    "endpoint": url,
+                    "payload_sent": payload,
+                    "raw_response": raw,
+                    **parsed,
+                }
             else:
                 text = await resp.text()
                 return {
-                    "success": False, "root_id": thread["root_id"], "elapsed_ms": elapsed,
+                    "success": False,
+                    "root_id": thread["root_id"],
+                    "elapsed_ms": elapsed,
+                    "endpoint": url,
+                    "payload_sent": payload,
                     "error": f"HTTP {resp.status}: {text[:200]}",
-                    "is_relevant": False, "verdict": "ERROR (PRUNED)", "confidence": 0.0,
+                    "is_relevant": False,
+                    "verdict": "ERROR (PRUNED)",
+                    "choice": "error",
+                    "confidence": 0.0,
+                    "reason": f"Decider HTTP error: {resp.status}",
                 }
     except Exception as exc:
         return {
-            "success": False, "root_id": thread["root_id"],
+            "success": False,
+            "root_id": thread["root_id"],
             "elapsed_ms": round((time.time() - t0) * 1000, 2),
+            "endpoint": url,
+            "payload_sent": payload,
             "error": str(exc),
-            "is_relevant": False, "verdict": "ERROR (PRUNED)", "confidence": 0.0,
+            "is_relevant": False,
+            "verdict": "ERROR (PRUNED)",
+            "choice": "error",
+            "confidence": 0.0,
+            "reason": f"Connection error: {exc}",
         }
 
 
@@ -415,7 +437,7 @@ async def prune_threads(
     }
 
 
-# ── Step 5: Answer Generation (IbnSina / External LLM) ───────────────────────
+# ── Step 5: Answer Generation (LLM / Chat Model) ─────────────────────────────
 
 async def generate_answer(
     session: aiohttp.ClientSession,
@@ -427,11 +449,11 @@ async def generate_answer(
     timeout_sec: float = 180.0,
 ) -> dict[str, Any]:
     """
-    Generate the final summary and answer using IbnSina-3B or external chat model (/v1/chat/completions).
-    Uses a simple prompt instructing the model to summarize and answer the user query based
-    on the retrieved conversation threads. Context is trimmed to fit within the model's context window.
+    Generate the final summary and answer using configured chat model (/v1/chat/completions).
+    Uses a prompt instructing the model to summarize and answer the user query based
+    on the retrieved conversation threads.
     """
-    url = settings.ibnsina_chat_url.rstrip("/")
+    url = settings.chat_url.rstrip("/")
     if not url.endswith("/chat/completions"):
         if url.endswith("/v1"):
             url = f"{url}/chat/completions"
@@ -447,7 +469,7 @@ async def generate_answer(
         "پاسخ باید خلاصه و حداکثر در ۲ یا ۳ بند کوتاه و کاملاً به زبان فارسی باشد."
     )
 
-    # Take top 3 threads and limit text length to fit in context window and generate fast on CPU
+    # Take top 3 threads and limit text length to fit in context window and generate fast
     context_blocks = []
     for idx, item in enumerate(kept_threads[:3], 1):
         t = item["thread"]
@@ -464,7 +486,7 @@ async def generate_answer(
         "لطفاً با توجه به گفتگوهای فوق، یک پاسخ و جمع‌بندی خلاصه، دقیق و روان (حداکثر ۲ یا ۳ بند کوتاه) برای پرسش کاربر بنویسید."
     )
 
-    effective_model = model_name or settings.ibnsina_chat_model
+    effective_model = model_name or settings.chat_model
     payload = {
         "model": effective_model,
         "messages": [
@@ -527,14 +549,14 @@ async def run_qa_pipeline(
     chat_model: str | None = None,
 ) -> dict[str, Any]:
     """
-    Execute the full retrieval + pruning + answer generation pipeline:
-      1) embed query (Diba)
-      2) vector search (top_n cosine similarity in PostgreSQL pgvector)
-      3) thread reconstruction (reply_root_id)
-      4) decider prune (Mizan choice model)
-      5) generate answer via chat model (IbnSina or external LLM)
+    Execute the full 5-step pipeline:
+      1) Query Embedding via Diba-Embed (/v1/embeddings)
+      2) Semantic Vector Search via PostgreSQL pgvector (ORDER BY m.embedding <=> $1::vector ASC LIMIT $2)
+      3) Conversation Thread Reconstruction grouping by reply_root_id
+      4) Decider & Pruning via Mizan (/v1/systemone)
+      5) Answer Generation / Text Generation via Chat Model (/v1/chat/completions)
 
-    Returns a dict with all step results, including the final generated answer.
+    Returns dictionary containing hits, decisions, and the generated answer.
     """
     total_t0 = time.time()
     effective_top_n = top_n if top_n is not None else settings.top_n_results
@@ -563,6 +585,8 @@ async def run_qa_pipeline(
                 "step4_decider": {"kept_threads": [], "pruned_threads": [], "kept_count": 0, "pruned_count": 0, "elapsed_ms": 0},
                 "step5_generation": {"success": True, "answer": "هیچ پیامی در آرشیو یافت نشد.", "elapsed_ms": 0},
                 "answer": "هیچ پیامی در آرشیو یافت نشد.",
+                "kept_threads": [],
+                "pruned_threads": [],
                 "final_kept_count": 0,
                 "final_pruned_count": 0,
                 "total_elapsed_ms": round((time.time() - total_t0) * 1000, 2),
@@ -571,10 +595,10 @@ async def run_qa_pipeline(
         # Step 3: Thread reconstruction
         step3 = await reconstruct_threads(step2["hits"])
 
-        # Step 4: Decider pruning with Persian name verification
+        # Step 4: Decider pruning with /v1/systemone
         step4 = await prune_threads(session, query, step3["threads"], api_key=decider_api_key)
 
-        # Step 5: Answer generation using IbnSina or external chat model
+        # Step 5: Answer generation using chat model
         if step4["kept_count"] > 0:
             step5 = await generate_answer(
                 session,
@@ -587,13 +611,13 @@ async def run_qa_pipeline(
             if not step5["success"]:
                 # Graceful fallback: model unreachable but threads are available
                 step5["answer"] = (
-                    "گفتگوهای مرتبط در آرشیو یافت شدند، اما در برقراری ارتباط با مدل ابن‌سینا مشکلی رخ داد. "
+                    "گفتگوهای مرتبط در آرشیو یافت شدند، اما در برقراری ارتباط با مدل هوش مصنوعی مشکلی رخ داد. "
                     "می‌توانید خلاصه و شواهد گفتگوهای بازیابی‌شده را در بخش زیر مطالعه کنید."
                 )
         else:
             step5 = {
                 "success": True,
-                "answer": "متأسفانه پس از ارزیابی و تطابق اسامی، گفتگوی مفیدی درباره پرسش شما پیدا نشد.",
+                "answer": "متأسفانه پس از ارزیابی و بررسی اسامی، گفتگوی مفیدی درباره پرسش شما پیدا نشد.",
                 "model": "none",
                 "elapsed_ms": 0,
             }
@@ -609,6 +633,8 @@ async def run_qa_pipeline(
         "step4_decider": step4,
         "step5_generation": step5,
         "answer": step5.get("answer", ""),
+        "kept_threads": step4["kept_threads"],
+        "pruned_threads": step4["pruned_threads"],
         "final_kept_count": step4["kept_count"],
         "final_pruned_count": step4["pruned_count"],
         "generation_error": generation_error,

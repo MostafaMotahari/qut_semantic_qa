@@ -106,16 +106,16 @@ client/
 | `DIBA_EMBED_API_KEY` | *(empty / none)* | `EMBED_API_KEY`, `EMBEDDER_API_KEY` | Nullable API key for Diba (leave blank for local CPU container) |
 | `MIZAN_DECIDER_URL` | `http://mizan-decider:8080/v1/systemone` | — | Mizan-v3-3B choice model endpoint for pruning & name verification |
 | `MIZAN_DECIDER_API_KEY` | *(empty / none)* | `DECIDER_API_KEY` | Nullable API key for Mizan (leave blank for local CPU container) |
-| `IBNSINA_CHAT_URL` | `http://ibnsina-chat:8080/v1/chat/completions` | — | Chat completion endpoint (OpenAI schema) for final answer generation |
-| `IBNSINA_CHAT_MODEL` | `ibnsina-3b` | `CHAT_MODEL`, `LLM_MODEL` | Model identifier sent in the request payload |
-| `IBNSINA_CHAT_API_KEY` | *(empty / none)* | `CHAT_API_KEY`, `TEXT_GEN_API_KEY`, `LLM_API_KEY`, `OPENAI_API_KEY` | Nullable API key for chat model (leave blank for local CPU container) |
+| `CHAT_URL` | `http://ibnsina-chat:8080/v1/chat/completions` | `CHAT_MODEL_URL`, `LLM_URL`, `TEXT_GEN_URL`, `IBNSINA_CHAT_URL` | Chat completion endpoint (OpenAI schema) for final answer generation |
+| `CHAT_MODEL` | `ibnsina-3b` | `CHAT_MODEL_NAME`, `LLM_MODEL`, `IBNSINA_CHAT_MODEL` | Model identifier sent in the request payload |
+| `CHAT_API_KEY` | *(empty / none)* | `CHAT_MODEL_API_KEY`, `LLM_API_KEY`, `TEXT_GEN_API_KEY`, `OPENAI_API_KEY`, `IBNSINA_CHAT_API_KEY` | Nullable API key for chat model (leave blank for local CPU container) |
 | `API_KEY` | *(empty / none)* | `GLOBAL_API_KEY` | Global fallback API key applied to any pipeline stage without a dedicated key |
 
 ---
 
 ## Developer Guide: Configuring AI Models & Pipeline in `.env`
 
-The QA pipeline is fully configurable via `client/tgbot/.env`. All endpoints follow the OpenAI API schema conventions, and API keys are completely optional (nullable). When an API key is unset or blank, no authorization headers are sent, allowing local CPU containers to work out-of-the-box.
+The QA pipeline is fully configurable via `client/tgbot/.env`. All endpoints follow the standard OpenAI API schema conventions, and API keys are completely optional (nullable). When an API key is unset or blank, no authorization headers are sent, allowing local CPU containers to work out-of-the-box. When a key is supplied, only standard `Authorization: Bearer <key>` is sent.
 
 ### Scenario 1: Default Local CPU Stack (Docker Containers)
 
@@ -130,26 +130,26 @@ TOP_N_RESULTS=5
 # Internal Model Endpoints (on shared Docker "infra" network)
 MIZAN_DECIDER_URL=http://mizan-decider:8080/v1/systemone
 DIBA_EMBED_URL=http://diba-embed:8080/v1/embeddings
-IBNSINA_CHAT_URL=http://ibnsina-chat:8080/v1/chat/completions
-IBNSINA_CHAT_MODEL=ibnsina-3b
+CHAT_URL=http://ibnsina-chat:8080/v1/chat/completions
+CHAT_MODEL=ibnsina-3b
 
 # Leave API keys unset or commented out for local CPU containers (no keys needed)
 # DIBA_EMBED_API_KEY=
 # MIZAN_DECIDER_API_KEY=
-# IBNSINA_CHAT_API_KEY=
+# CHAT_API_KEY=
 # API_KEY=
 ```
 
 ### Scenario 2: External LLM for Step 5 Answer Generation (e.g. OpenAI / OpenRouter)
 
-If you want to run query embedding and decider pruning on local CPU containers, but offload the final text generation to a cloud LLM for high speed or advanced synthesis:
+If you want to run query embedding and decider pruning on local CPU containers, but offload the final text generation to any cloud LLM (OpenAI, OpenRouter, Groq, Anthropic proxy, etc.):
 
 #### Option A: OpenAI (e.g. `gpt-4o-mini` or `gpt-4o`)
 ```bash
 # Point chat endpoint to OpenAI
-IBNSINA_CHAT_URL=https://api.openai.com/v1/chat/completions
-IBNSINA_CHAT_MODEL=gpt-4o-mini
-IBNSINA_CHAT_API_KEY=sk-proj-YOUR_OPENAI_API_KEY
+CHAT_URL=https://api.openai.com/v1/chat/completions
+CHAT_MODEL=gpt-4o-mini
+CHAT_API_KEY=sk-proj-YOUR_OPENAI_API_KEY
 
 # Keep embedder and decider on local CPU containers
 DIBA_EMBED_URL=http://diba-embed:8080/v1/embeddings
@@ -158,16 +158,16 @@ MIZAN_DECIDER_URL=http://mizan-decider:8080/v1/systemone
 
 #### Option B: OpenRouter
 ```bash
-IBNSINA_CHAT_URL=https://openrouter.ai/api/v1/chat/completions
-IBNSINA_CHAT_MODEL=meta-llama/llama-3.1-8b-instruct
-IBNSINA_CHAT_API_KEY=sk-or-v1-YOUR_OPENROUTER_KEY
+CHAT_URL=https://openrouter.ai/api/v1/chat/completions
+CHAT_MODEL=meta-llama/llama-3.1-8b-instruct
+CHAT_API_KEY=sk-or-v1-YOUR_OPENROUTER_KEY
 ```
 
 #### Option C: Groq / DeepSeek / Self-hosted vLLM
 ```bash
-IBNSINA_CHAT_URL=https://api.groq.com/openai/v1/chat/completions
-IBNSINA_CHAT_MODEL=llama-3.1-8b-instant
-IBNSINA_CHAT_API_KEY=gsk_YOUR_GROQ_KEY
+CHAT_URL=https://api.groq.com/openai/v1/chat/completions
+CHAT_MODEL=llama-3.1-8b-instant
+CHAT_API_KEY=gsk_YOUR_GROQ_KEY
 ```
 
 ### Scenario 3: Tuning Search Depth (`TOP_N_RESULTS`)
@@ -182,7 +182,7 @@ TOP_N_RESULTS=5
 TOP_N_RESULTS=10
 ```
 
-> **Note on context limits:** The local `ibnsina-3b` model has a training context window of 2,048 tokens. The pipeline automatically trims context to the top 3 verified threads to prevent context overflow.
+> **Note on context limits:** Local CPU models like `ibnsina-3b` typically have a training context window of 2,048 tokens. The pipeline automatically trims context to the top 3 verified threads to prevent context overflow. Cloud models (OpenAI, OpenRouter) have much larger windows and handle larger prompts effortlessly.
 
 ### Scenario 4: Remote Colab / Cloudflare Tunnels (Global `API_KEY`)
 
@@ -192,14 +192,14 @@ If you host your models on Google Colab or behind a Cloudflare tunnel protected 
 # Set endpoints to your tunnel URLs
 DIBA_EMBED_URL=https://embed.your-tunnel.org/v1/embeddings
 MIZAN_DECIDER_URL=https://decider.your-tunnel.org/v1/systemone
-IBNSINA_CHAT_URL=https://chat.your-tunnel.org/v1/chat/completions
+CHAT_URL=https://chat.your-tunnel.org/v1/chat/completions
 
 # Set the global fallback API key (automatically applied to all 3 pipelines)
 API_KEY=your_shared_tunnel_token
 ```
 
 > **Authentication Header Behavior:**
-> When an API key is provided, the client sends both `Authorization: Bearer <key>` and `X-API-Key: <key>`, ensuring full compatibility with OpenAI specs, standard cloud providers, and custom reverse-proxy headers.
+> When an API key is provided, the client sends `Authorization: Bearer <key>`. It does not include extraneous headers like `X-API-Key`, guaranteeing strict compatibility with OpenAI and OpenRouter APIs.
 
 ---
 

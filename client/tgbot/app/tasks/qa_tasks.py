@@ -110,11 +110,11 @@ async def process_question(
                 task_id, kept_count, pruned_count, total_elapsed,
             )
 
-        # Build a context summary from kept threads.
+        # Kept threads from decider pruning
         kept_threads = result["step4_decider"].get("kept_threads", [])
 
         if kept_threads:
-            # 1. Store kept conversation threads as a hidden system message
+            # 1. Store kept conversation threads as retrieval context
             context_parts: list[str] = []
             for entry in kept_threads:
                 thread = entry["thread"]
@@ -142,26 +142,21 @@ async def process_question(
                     "step2_elapsed_ms": result["step2_search"]["elapsed_ms"],
                     "step3_elapsed_ms": result["step3_threads"]["elapsed_ms"],
                     "step4_elapsed_ms": result["step4_decider"]["elapsed_ms"],
-                    "step5_elapsed_ms": result["step5_generation"]["elapsed_ms"],
+                    "step5_elapsed_ms": result.get("step5_generation", {}).get("elapsed_ms", 0),
                 },
             )
 
-            # 2. Store assistant answer message in the conversation
-            await ConversationRepository.add_message(
-                conv_id,
-                role=MessageRole.ASSISTANT,
-                content=answer,
-            )
-
-            # 3. Format result for user: summary + all details about results
-            main_text = (
-                f"💬 *پاسخ و تحلیل هوشمند (مدل ابن‌سینا):*\n\n"
-                f"{answer}\n\n"
-                f"────────────────────\n"
+            # 2. Format result for user: AI answer + search stats + thread evidence
+            answer_section = f"💬 *پاسخ و تحلیل هوشمند:*\n\n{answer}" if answer else ""
+            stats_section = (
                 f"📊 *آمار جستجو:*\n"
                 f"• گفتگوهای معتبر: {kept_count} مورد (از {kept_count + pruned_count} مورد بررسی‌شده)\n"
                 f"• زمان پردازش: {total_elapsed:.0f} میلی‌ثانیه"
             )
+            if answer_section:
+                main_text = f"{answer_section}\n\n────────────────────\n{stats_section}"
+            else:
+                main_text = stats_section
 
             details_parts: list[str] = ["🔍 *شواهد و جزئیات گفتگوهای بازیابی‌شده:*"]
             for idx, entry in enumerate(kept_threads, 1):
@@ -178,8 +173,15 @@ async def process_question(
                 )
 
             details_text = "\n\n".join(details_parts)
-
             combined = f"{main_text}\n\n{details_text}"
+
+            # Store assistant message in conversation
+            await ConversationRepository.add_message(
+                conv_id,
+                role=MessageRole.ASSISTANT,
+                content=combined,
+            )
+
             if len(combined) <= 3800:
                 sent = await _send_safe(bot, chat_id, combined)
             else:
@@ -192,7 +194,7 @@ async def process_question(
 
         else:
             # No relevant threads found after pruning
-            no_result_text = "متأسفانه هیچ گفتگوی مرتبطی پس از اعتبارسنجی اسامی در آرشیو پیدا نشد."
+            no_result_text = result.get("answer") or "متأسفانه هیچ گفتگوی مرتبطی پس از بررسی مدل تصمیم‌گیرنده در آرشیو پیدا نشد."
             await ConversationRepository.add_system_message(
                 conv_id,
                 content=no_result_text,
@@ -227,14 +229,15 @@ async def process_question(
         step5 = result.get("step5_generation", {})
 
         return {
-            "status": "completed_with_errors" if generation_error else "completed",
+            "status": "completed",
             "task_id": task_id,
             "query": question,
             "kept_count": kept_count,
             "pruned_count": pruned_count,
             "total_elapsed_ms": total_elapsed,
-            "error": f"Step 5 (IbnSina) generation error: {generation_error}" if generation_error else None,
-            "errors": [f"Step 5 (IbnSina) generation error: {generation_error}"] if generation_error else [],
+            "error": generation_error,
+            "errors": [generation_error] if generation_error else [],
+            "generation_error": generation_error,
             "step_times_ms": {
                 "step1_embedding": step1.get("elapsed_ms", 0),
                 "step2_search": step2.get("elapsed_ms", 0),
@@ -242,11 +245,7 @@ async def process_question(
                 "step4_decider": step4.get("elapsed_ms", 0),
                 "step5_generation": step5.get("elapsed_ms", 0),
             },
-            "step5_generation": {
-                "success": step5.get("success", False),
-                "model": step5.get("model", "none"),
-                "error": generation_error,
-            },
+            "step5_generation": step5,
         }
 
     except Exception as exc:
