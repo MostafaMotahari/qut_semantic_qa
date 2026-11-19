@@ -409,12 +409,13 @@ async def generate_answer(
     query: str,
     kept_threads: list[dict[str, Any]],
     *,
-    timeout_sec: float = 60.0,
+    timeout_sec: float = 180.0,
 ) -> dict[str, Any]:
     """
     Generate the final summary and answer using IbnSina-3B chat model (/v1/chat/completions).
     Uses a simple prompt instructing the model to summarize and answer the user query based
-    on the retrieved conversation threads.
+    on the retrieved conversation threads. Context is trimmed to fit within the model's 2048
+    context window.
     """
     url = settings.ibnsina_chat_url.rstrip("/")
     if not url.endswith("/chat/completions"):
@@ -428,21 +429,24 @@ async def generate_answer(
     system_prompt = (
         "شما یک دستیار هوشمند و راهنمای دانشجویی دانشگاه صنعتی قم (QUT) هستید. "
         "با توجه به گفتگوها و پیام‌های آرشیو شده دانشجویان، پاسخی دقیق، خلاصه، منسجم و مفید به پرسش کاربر ارائه دهید. "
-        "از اطلاعات درون گفتگوها استفاده کنید و تجربیات یا نظرات مطرح‌شده توسط دانشجویان را جمع‌بندی کنید. "
-        "پاسخ باید کاملاً به زبان فارسی باشد."
+        "پاسخ باید خلاصه و حداکثر در ۲ یا ۳ بند کوتاه و کاملاً به زبان فارسی باشد."
     )
 
+    # Take top 3 threads and limit text length to fit in context window and generate fast on CPU
     context_blocks = []
-    for idx, item in enumerate(kept_threads, 1):
+    for idx, item in enumerate(kept_threads[:3], 1):
         t = item["thread"]
-        context_blocks.append(f"--- گفتگوی شماره {idx} (ریشه #{t['root_id']}) ---\n{t['combined_text']}")
+        text_snippet = t["combined_text"]
+        if len(text_snippet) > 1000:
+            text_snippet = text_snippet[:1000] + "…"
+        context_blocks.append(f"--- گفتگوی شماره {idx} (ریشه #{t['root_id']}) ---\n{text_snippet}")
 
     context_str = "\n\n".join(context_blocks)
 
     user_prompt = (
         f"پرسش کاربر:\n{query}\n\n"
         f"گفتگوهای مرتبط استخراج‌شده از آرشیو:\n{context_str}\n\n"
-        "لطفاً با توجه به گفتگوهای فوق، یک پاسخ و جمع‌بندی خلاصه، دقیق و شفاف برای پرسش کاربر بنویسید و تمام نکات کلیدی را بیان کنید."
+        "لطفاً با توجه به گفتگوهای فوق، یک پاسخ و جمع‌بندی خلاصه، دقیق و روان (حداکثر ۲ یا ۳ بند کوتاه) برای پرسش کاربر بنویسید."
     )
 
     payload = {
@@ -452,7 +456,7 @@ async def generate_answer(
             {"role": "user", "content": user_prompt},
         ],
         "temperature": 0.7,
-        "max_tokens": 1024,
+        "max_tokens": 350,
     }
 
     t0 = time.time()
@@ -551,7 +555,7 @@ async def run_qa_pipeline(
 
         # Step 5: Answer generation using IbnSina
         if step4["kept_count"] > 0:
-            step5 = await generate_answer(session, query, step4["kept_threads"])
+            step5 = await generate_answer(session, query, step4["kept_threads"], timeout_sec=180.0)
             if not step5["success"]:
                 # Graceful fallback: model unreachable but threads are available
                 step5["answer"] = (

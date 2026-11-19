@@ -194,7 +194,7 @@ services:
       --hf-file ibnsina-3b-Q8_0.gguf
       --host 0.0.0.0
       --port 8080
-      -c 4096
+      -c 2048
       --threads 4
       --fit off
       --no-repack
