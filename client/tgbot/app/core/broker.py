@@ -16,6 +16,8 @@ from app.core.config import settings
 result_backend: RedisAsyncResultBackend = RedisAsyncResultBackend(
     redis_url=settings.redis_url,
     result_ex_time=3600,  # results expire after 1 h
+    socket_timeout=None,
+    socket_connect_timeout=10,
 )
 
 # ── Dashboard middleware — reports task events to the dashboard service ────────
@@ -27,7 +29,11 @@ _dashboard_middleware = DashboardMiddleware(
 
 # ── Broker (Redis LIST queue — simple, reliable, ordering guaranteed) ─────────
 broker: AsyncBroker = (
-    ListQueueBroker(url=settings.redis_url)
+    ListQueueBroker(
+        url=settings.redis_url,
+        socket_timeout=None,
+        socket_connect_timeout=10,
+    )
     .with_result_backend(result_backend)
     .with_middlewares(_dashboard_middleware)
 )
