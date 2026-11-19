@@ -11,6 +11,8 @@ import uuid
 
 from aiogram import Bot
 from aiogram.types import Message as TgMessage
+from taskiq import TaskiqEvents, TaskiqState
+from tortoise import Tortoise
 
 from app.core.broker import broker
 from app.core.config import settings
@@ -33,19 +35,22 @@ async def _send_safe(bot: Bot, chat_id: int, text: str) -> TgMessage:
 
 # ── Broker lifecycle hooks ────────────────────────────────────────────────────
 
-@broker.on_event("startup")
-async def on_worker_startup(state: dict) -> None:  # type: ignore[type-arg]
+@broker.on_event(TaskiqEvents.WORKER_STARTUP)
+async def on_worker_startup(state: TaskiqState) -> None:
     """Initialise shared resources once per worker process."""
-    await init_db()
+    if not Tortoise._inited:
+        await init_db()
     state["bot"] = Bot(token=settings.bot_token)
     logger.info("Worker started, DB and Bot initialised.")
 
 
-@broker.on_event("shutdown")
-async def on_worker_shutdown(state: dict) -> None:  # type: ignore[type-arg]
-    bot: Bot = state["bot"]
-    await bot.session.close()
-    await close_db()
+@broker.on_event(TaskiqEvents.WORKER_SHUTDOWN)
+async def on_worker_shutdown(state: TaskiqState) -> None:
+    bot: Bot | None = state.get("bot")
+    if bot:
+        await bot.session.close()
+    if Tortoise._inited:
+        await close_db()
     logger.info("Worker shut down cleanly.")
 
 
@@ -61,12 +66,19 @@ async def process_question(
     """
     Main QA pipeline task.
     Runs in a worker: embeds the query, searches the vector DB,
-    reconstructs threads, prunes with the decider model, then saves
-    the kept context as a hidden system message in the conversation.
-
-    Does NOT generate the final answer — that is handled later.
+    reconstructs threads, prunes with the decider model, generates
+    an answer via IbnSina chat model, and delivers the response to the user.
     """
-    bot: Bot = broker.state["bot"]
+    # Ensure Bot is available (self-healing fallback)
+    bot: Bot | None = broker.state.get("bot")
+    if bot is None:
+        bot = Bot(token=settings.bot_token)
+        broker.state["bot"] = bot
+
+    # Ensure DB is initialized (self-healing fallback)
+    if not Tortoise._inited:
+        await init_db()
+
     conv_id = uuid.UUID(conversation_id)
 
     try:
