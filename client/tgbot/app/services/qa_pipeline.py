@@ -598,6 +598,8 @@ async def run_qa_pipeline(
                 "elapsed_ms": 0,
             }
 
+    generation_error = step5.get("error") if not step5.get("success") else None
+
     return {
         "success": True,
         "query": query,
@@ -609,5 +611,6 @@ async def run_qa_pipeline(
         "answer": step5.get("answer", ""),
         "final_kept_count": step4["kept_count"],
         "final_pruned_count": step4["pruned_count"],
+        "generation_error": generation_error,
         "total_elapsed_ms": round((time.time() - total_t0) * 1000, 2),
     }

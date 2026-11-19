@@ -7,6 +7,7 @@ The bot process imports it only to call `.kiq()` on tasks.
 
 import json
 import logging
+from typing import Any
 import uuid
 
 from aiogram import Bot
@@ -62,7 +63,7 @@ async def process_question(
     question: str,
     task_id: str,
     conversation_id: str,
-) -> None:
+) -> dict[str, Any]:
     """
     Main QA pipeline task.
     Runs in a worker: embeds the query, searches the vector DB,
@@ -90,17 +91,24 @@ async def process_question(
             logger.error("Pipeline failed at step %s: %s", result.get("error_step"), error_msg)
             await QueryLogRepository.mark_error(task_id)
             await bot.send_message(chat_id, f"⚠️ خطا در پردازش سؤال: {error_msg}")
-            return
+            raise RuntimeError(f"Pipeline error at step {result.get('error_step')}: {error_msg}")
 
         kept_count = result["final_kept_count"]
         pruned_count = result.get("final_pruned_count", 0)
         total_elapsed = result["total_elapsed_ms"]
         answer = result.get("answer", "")
+        generation_error = result.get("generation_error")
 
-        logger.info(
-            "Pipeline done for task_id=%s: kept=%d pruned=%d elapsed=%.0fms",
-            task_id, kept_count, pruned_count, total_elapsed,
-        )
+        if generation_error:
+            logger.warning(
+                "Pipeline completed with generation error for task_id=%s: %s",
+                task_id, generation_error,
+            )
+        else:
+            logger.info(
+                "Pipeline done for task_id=%s: kept=%d pruned=%d elapsed=%.0fms",
+                task_id, kept_count, pruned_count, total_elapsed,
+            )
 
         # Build a context summary from kept threads.
         kept_threads = result["step4_decider"].get("kept_threads", [])
@@ -211,6 +219,35 @@ async def process_question(
                 f"می‌توانید سؤالتان را با کلمات دیگری مطرح کنید.",
             )
             await QueryLogRepository.mark_done(task_id, sent.message_id)
+
+        step1 = result.get("step1_embedding", {})
+        step2 = result.get("step2_search", {})
+        step3 = result.get("step3_threads", {})
+        step4 = result.get("step4_decider", {})
+        step5 = result.get("step5_generation", {})
+
+        return {
+            "status": "completed_with_errors" if generation_error else "completed",
+            "task_id": task_id,
+            "query": question,
+            "kept_count": kept_count,
+            "pruned_count": pruned_count,
+            "total_elapsed_ms": total_elapsed,
+            "error": f"Step 5 (IbnSina) generation error: {generation_error}" if generation_error else None,
+            "errors": [f"Step 5 (IbnSina) generation error: {generation_error}"] if generation_error else [],
+            "step_times_ms": {
+                "step1_embedding": step1.get("elapsed_ms", 0),
+                "step2_search": step2.get("elapsed_ms", 0),
+                "step3_threads": step3.get("elapsed_ms", 0),
+                "step4_decider": step4.get("elapsed_ms", 0),
+                "step5_generation": step5.get("elapsed_ms", 0),
+            },
+            "step5_generation": {
+                "success": step5.get("success", False),
+                "model": step5.get("model", "none"),
+                "error": generation_error,
+            },
+        }
 
     except Exception as exc:
         logger.exception("process_question failed for chat_id=%s", chat_id)

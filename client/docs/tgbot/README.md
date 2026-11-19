@@ -77,19 +77,139 @@ client/
 
 ## Environment Variables
 
+### Core Bot & Infrastructure
+
 | Variable | Default | Description |
 |---|---|---|
 | `BOT_TOKEN` | *(required)* | Telegram Bot API token |
 | `DB_HOST` | `postgres` | Postgres hostname (container name on `infra`) |
-| `DB_PORT` | `5432` | |
-| `DB_USER` | `postgres` | |
-| `DB_PASSWORD` | `postgres` | |
-| `DB_NAME` | `tgbot` | Separate DB from the semantic-QA `mydb` |
+| `DB_PORT` | `5432` | Postgres port |
+| `DB_USER` | `postgres` | Postgres user |
+| `DB_PASSWORD` | `postgres` | Postgres password |
+| `DB_NAME` | `tgbot` | Separate DB from the semantic-QA datasets DB |
+| `AI_DB_HOST` | `postgres` | Datasets DB hostname for semantic retrieval |
+| `AI_DB_NAME` | `datasets` | Datasets DB name holding archive messages |
 | `REDIS_HOST` | `redis` | Redis hostname (container name on `infra`) |
-| `REDIS_PORT` | `6379` | |
+| `REDIS_PORT` | `6379` | Redis port |
 | `REDIS_PASSWORD` | *(empty)* | Optional Redis AUTH password |
 | `TASKIQ_CONCURRENCY` | `20` | Async jobs per worker process |
+| `TASKIQ_DASHBOARD_URL` | `http://taskiq-dashboard:8000` | TaskIQ dashboard service endpoint |
+| `TASKIQ_DASHBOARD_TOKEN` | `changeme` | TaskIQ dashboard API token |
 | `BACKEND_API_URL` | `http://backend:8000` | Semantic QA API base URL |
+
+### AI Pipeline & Model Configuration
+
+| Variable | Default | Aliases | Description |
+|---|---|---|---|
+| `TOP_N_RESULTS` | `5` | `TOP_N`, `VECTOR_SEARCH_LIMIT`, `SEARCH_TOP_N` | Number of top results to retrieve via pgvector cosine distance |
+| `DIBA_EMBED_URL` | `http://diba-embed:8080/v1/embeddings` | — | Diba-Embed endpoint for query vectorization |
+| `DIBA_EMBED_API_KEY` | *(empty / none)* | `EMBED_API_KEY`, `EMBEDDER_API_KEY` | Nullable API key for Diba (leave blank for local CPU container) |
+| `MIZAN_DECIDER_URL` | `http://mizan-decider:8080/v1/systemone` | — | Mizan-v3-3B choice model endpoint for pruning & name verification |
+| `MIZAN_DECIDER_API_KEY` | *(empty / none)* | `DECIDER_API_KEY` | Nullable API key for Mizan (leave blank for local CPU container) |
+| `IBNSINA_CHAT_URL` | `http://ibnsina-chat:8080/v1/chat/completions` | — | Chat completion endpoint (OpenAI schema) for final answer generation |
+| `IBNSINA_CHAT_MODEL` | `ibnsina-3b` | `CHAT_MODEL`, `LLM_MODEL` | Model identifier sent in the request payload |
+| `IBNSINA_CHAT_API_KEY` | *(empty / none)* | `CHAT_API_KEY`, `TEXT_GEN_API_KEY`, `LLM_API_KEY`, `OPENAI_API_KEY` | Nullable API key for chat model (leave blank for local CPU container) |
+| `API_KEY` | *(empty / none)* | `GLOBAL_API_KEY` | Global fallback API key applied to any pipeline stage without a dedicated key |
+
+---
+
+## Developer Guide: Configuring AI Models & Pipeline in `.env`
+
+The QA pipeline is fully configurable via `client/tgbot/.env`. All endpoints follow the OpenAI API schema conventions, and API keys are completely optional (nullable). When an API key is unset or blank, no authorization headers are sent, allowing local CPU containers to work out-of-the-box.
+
+### Scenario 1: Default Local CPU Stack (Docker Containers)
+
+When running all models locally inside the shared `infra` Docker network via docker-compose:
+
+```bash
+# client/tgbot/.env
+
+# Search Depth
+TOP_N_RESULTS=5
+
+# Internal Model Endpoints (on shared Docker "infra" network)
+MIZAN_DECIDER_URL=http://mizan-decider:8080/v1/systemone
+DIBA_EMBED_URL=http://diba-embed:8080/v1/embeddings
+IBNSINA_CHAT_URL=http://ibnsina-chat:8080/v1/chat/completions
+IBNSINA_CHAT_MODEL=ibnsina-3b
+
+# Leave API keys unset or commented out for local CPU containers (no keys needed)
+# DIBA_EMBED_API_KEY=
+# MIZAN_DECIDER_API_KEY=
+# IBNSINA_CHAT_API_KEY=
+# API_KEY=
+```
+
+### Scenario 2: External LLM for Step 5 Answer Generation (e.g. OpenAI / OpenRouter)
+
+If you want to run query embedding and decider pruning on local CPU containers, but offload the final text generation to a cloud LLM for high speed or advanced synthesis:
+
+#### Option A: OpenAI (e.g. `gpt-4o-mini` or `gpt-4o`)
+```bash
+# Point chat endpoint to OpenAI
+IBNSINA_CHAT_URL=https://api.openai.com/v1/chat/completions
+IBNSINA_CHAT_MODEL=gpt-4o-mini
+IBNSINA_CHAT_API_KEY=sk-proj-YOUR_OPENAI_API_KEY
+
+# Keep embedder and decider on local CPU containers
+DIBA_EMBED_URL=http://diba-embed:8080/v1/embeddings
+MIZAN_DECIDER_URL=http://mizan-decider:8080/v1/systemone
+```
+
+#### Option B: OpenRouter
+```bash
+IBNSINA_CHAT_URL=https://openrouter.ai/api/v1/chat/completions
+IBNSINA_CHAT_MODEL=meta-llama/llama-3.1-8b-instruct
+IBNSINA_CHAT_API_KEY=sk-or-v1-YOUR_OPENROUTER_KEY
+```
+
+#### Option C: Groq / DeepSeek / Self-hosted vLLM
+```bash
+IBNSINA_CHAT_URL=https://api.groq.com/openai/v1/chat/completions
+IBNSINA_CHAT_MODEL=llama-3.1-8b-instant
+IBNSINA_CHAT_API_KEY=gsk_YOUR_GROQ_KEY
+```
+
+### Scenario 3: Tuning Search Depth (`TOP_N_RESULTS`)
+
+The `TOP_N_RESULTS` variable governs how many raw candidate messages are retrieved from pgvector during Step 2 before passing them to thread reconstruction and decider pruning:
+
+```bash
+# Fast, tighter scope (default: 5 messages / ~2-3 conversation threads)
+TOP_N_RESULTS=5
+
+# Deeper search (retrieves more potential threads for broad questions)
+TOP_N_RESULTS=10
+```
+
+> **Note on context limits:** The local `ibnsina-3b` model has a training context window of 2,048 tokens. The pipeline automatically trims context to the top 3 verified threads to prevent context overflow.
+
+### Scenario 4: Remote Colab / Cloudflare Tunnels (Global `API_KEY`)
+
+If you host your models on Google Colab or behind a Cloudflare tunnel protected by an access token or shared secret:
+
+```bash
+# Set endpoints to your tunnel URLs
+DIBA_EMBED_URL=https://embed.your-tunnel.org/v1/embeddings
+MIZAN_DECIDER_URL=https://decider.your-tunnel.org/v1/systemone
+IBNSINA_CHAT_URL=https://chat.your-tunnel.org/v1/chat/completions
+
+# Set the global fallback API key (automatically applied to all 3 pipelines)
+API_KEY=your_shared_tunnel_token
+```
+
+> **Authentication Header Behavior:**
+> When an API key is provided, the client sends both `Authorization: Bearer <key>` and `X-API-Key: <key>`, ensuring full compatibility with OpenAI specs, standard cloud providers, and custom reverse-proxy headers.
+
+---
+
+## TaskIQ Monitoring & Error Visibility
+
+All background tasks are monitored via the TaskIQ Dashboard (`http://<server-ip>/dashboard/` or container `taskiq-dashboard:8000`).
+
+- **Successful runs:** Marked as `Completed` (green). The full retrieval statistics, step latencies, and thread metadata are stored under the **Result** section in structured JSON.
+- **Pipeline step failures & warnings:** Even when a step gracefully provides fallback delivery to the Telegram user (e.g., when the IbnSina container is slow or unreachable, but archive messages were still delivered), the step-level error is captured by [`PipelineDashboardMiddleware`](../../tgbot/app/core/broker.py) and recorded in TaskIQ's **Error** section in red for full operational visibility.
+- **Fatal exceptions:** If embedding or database queries fail, the task registers as `Failure` in TaskIQ and logs the root cause directly under the **Error** tab.
 
 ---
 
