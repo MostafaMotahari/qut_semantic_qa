@@ -22,6 +22,7 @@ class Conversation(Model):
     )
     title = fields.CharField(max_length=512, null=True)
     is_active = fields.BooleanField(default=True)
+    is_current = fields.BooleanField(default=True, index=True)
     created_at = fields.DatetimeField(auto_now_add=True)
     updated_at = fields.DatetimeField(auto_now=True)
 

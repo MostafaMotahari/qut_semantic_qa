@@ -10,6 +10,7 @@ Services managed in this stack:
 3. **`nginx`** (nginx:1.27-alpine) — public reverse proxy (HTTP Basic Auth for `/dashboard/`)
 4. **`mizan-decider`** (llama.cpp server) — CPU-only decision model container
 5. **`diba-embed`** (llama.cpp server) — CPU-only text embedding model container (OpenAI schema)
+6. **`ibnsina-chat`** (llama.cpp server) — CPU-only chat model container (OpenAI schema)
 
 ---
 
@@ -94,7 +95,62 @@ The weights file `mizan-v3-3b-Q8_0.gguf` is automatically downloaded on first bo
 
 ---
 
-## 3. Nginx Reverse Proxy, Basic Auth & SSL
+## 3. IbnSina-3B Chat Model (`ibnsina-chat`)
+
+- **Model Card:** [ibnsina-llm/ibnsina-3b](https://huggingface.co/ibnsina-llm/ibnsina-3b)
+- **Quantization:** `Q8_0` (`ibnsina-3b-Q8_0.gguf`, ~3.2 GB)
+- **Runtime:** Official `ghcr.io/ggml-org/llama.cpp:server`
+- **Execution Target:** 100% CPU
+- **API Schema:** **Standard OpenAI Chat Completions API** (`POST /v1/chat/completions`)
+- **Network Scope:**
+  - **Internal Network (`infra`):** `http://ibnsina-chat:8080/v1/chat/completions` (or base `http://ibnsina-chat:8080/v1`)
+  - **Local Host Access:** Bound to `127.0.0.1:8080` (accessible from host machine as `http://127.0.0.1:8080/v1`)
+- **Volume:** Model cache persisted in `ibnsina_models` Docker volume
+
+### Calling IbnSina from Bot / Workers (aiohttp)
+
+```python
+import aiohttp
+
+payload = {
+    "messages": [
+        {"role": "system", "content": "شما یک دستیار هوشمند و راهنمای دانشگاهی هستید."},
+        {"role": "user", "content": "سلام، می‌توانید درباره انتخاب واحد مرا راهنمایی کنید؟"}
+    ],
+    "temperature": 0.7,
+    "max_tokens": 512,
+}
+
+async with aiohttp.ClientSession() as session:
+    async with session.post("http://ibnsina-chat:8080/v1/chat/completions", json=payload) as resp:
+        data = await resp.json()
+        reply = data["choices"][0]["message"]["content"]
+        print(reply)
+```
+
+### Calling IbnSina using the official OpenAI Python SDK
+
+```python
+from openai import OpenAI
+
+# Direct from host:
+client = OpenAI(base_url="http://127.0.0.1:8080/v1", api_key="no-key-required")
+
+# From within Docker container on infra network:
+# client = OpenAI(base_url="http://ibnsina-chat:8080/v1", api_key="no-key-required")
+
+response = client.chat.completions.create(
+    model="ibnsina-3b",
+    messages=[
+        {"role": "user", "content": "سلام"}
+    ]
+)
+print(response.choices[0].message.content)
+```
+
+---
+
+## 4. Nginx Reverse Proxy, Basic Auth & SSL
 
 Nginx serves on ports `80:80` (HTTP) and `443:443` (HTTPS) as the public entry point.
 
@@ -135,11 +191,12 @@ To enable SSL:
 
 ---
 
-## 4. Local Host Access vs Public Internet
+## 5. Local Host Access vs Public Internet
 
-Postgres and Redis are bound exclusively to the server's loopback interface (`127.0.0.1`):
-- `127.0.0.1:5432:5432`
-- `127.0.0.1:6379:6379`
+Postgres, Redis, and IbnSina-chat are bound exclusively to the server's loopback interface (`127.0.0.1`):
+- `127.0.0.1:5432:5432` (Postgres)
+- `127.0.0.1:6379:6379` (Redis)
+- `127.0.0.1:8080:8080` (IbnSina-chat OpenAI endpoint)
 
 This guarantees:
 - Accessible directly on the server by local scripts or bot processes at `localhost:5432` / `localhost:6379`.

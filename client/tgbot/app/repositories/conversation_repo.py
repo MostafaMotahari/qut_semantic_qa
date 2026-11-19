@@ -14,17 +14,73 @@ from app.models.user import TgBotUser
 class ConversationRepository:
     # ── Conversation CRUD ────────────────────────────────────────────────────
 
-    @staticmethod
+    @classmethod
     async def create(
+        cls,
         user: TgBotUser,
         title: str | None = None,
+        *,
+        set_as_current: bool = True,
     ) -> Conversation:
-        """Start a new conversation for *user*."""
-        return await Conversation.create(
+        """Start a new conversation for *user* and optionally set it as active."""
+        if set_as_current:
+            await Conversation.filter(user_id=user.id, is_current=True).update(is_current=False)
+
+        conv = await Conversation.create(
             id=uuid.uuid4(),
             user=user,
             title=title,
+            is_current=set_as_current,
         )
+
+        if set_as_current:
+            user.active_conversation_id = conv.id
+            await user.save(update_fields=["active_conversation_id", "updated_at"])
+
+        return conv
+
+    @classmethod
+    async def set_active(
+        cls,
+        user: TgBotUser,
+        conversation_id: uuid.UUID,
+    ) -> Conversation | None:
+        """Set an existing conversation as the active/current conversation for *user*."""
+        conv = await Conversation.get_or_none(id=conversation_id, user_id=user.id, is_active=True)
+        if not conv:
+            return None
+        await Conversation.filter(user_id=user.id, is_current=True).update(is_current=False)
+        conv.is_current = True
+        await conv.save(update_fields=["is_current", "updated_at"])
+        user.active_conversation_id = conv.id
+        await user.save(update_fields=["active_conversation_id", "updated_at"])
+        return conv
+
+    @staticmethod
+    async def get_active_for_user(user_id: int) -> Conversation | None:
+        """Return the user's active conversation, with robust fallback."""
+        user = await TgBotUser.get_or_none(id=user_id)
+        if user and user.active_conversation_id:
+            conv = await Conversation.get_or_none(
+                id=user.active_conversation_id,
+                user_id=user_id,
+                is_active=True,
+            )
+            if conv:
+                return conv
+
+        conv = await Conversation.filter(
+            user_id=user_id,
+            is_current=True,
+            is_active=True,
+        ).first()
+        if conv:
+            return conv
+
+        return await Conversation.filter(
+            user_id=user_id,
+            is_active=True,
+        ).order_by("-updated_at").first()
 
     @staticmethod
     async def get_by_id(conversation_id: uuid.UUID) -> Conversation | None:

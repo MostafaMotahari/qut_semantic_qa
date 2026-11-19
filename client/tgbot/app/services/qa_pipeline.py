@@ -1,0 +1,581 @@
+"""
+QA Pipeline — runs the full semantic search and pruning workflow.
+
+Steps:
+  1. Embed the user query via diba-embed  (/v1/embeddings)
+  2. Search the archive vector DB via pgvector (cosine distance)
+  3. Reconstruct conversation threads via reply_root_id
+  4. Prune with the mizan-decider choice model  (/v1/systemone)
+
+This module talks directly to the AI data database (``ai_data`` connection)
+and to the diba-embed / mizan-decider HTTP endpoints — no dependency on the
+backend service.
+"""
+
+import asyncio
+import logging
+import time
+from typing import Any
+
+import aiohttp
+from tortoise import Tortoise
+
+from app.core.config import settings
+
+logger = logging.getLogger(__name__)
+
+
+# ── Helpers ───────────────────────────────────────────────────────────────────
+
+def _fmt_vector(vec: list[float]) -> str:
+    return "[" + ",".join(map(str, vec)) + "]"
+
+
+def _build_headers() -> dict[str, str]:
+    headers = {"Content-Type": "application/json"}
+    if settings.api_key:
+        headers["X-API-Key"] = settings.api_key.strip()
+    return headers
+
+
+# ── Step 1: Embed Query ──────────────────────────────────────────────────────
+
+async def embed_query(
+    session: aiohttp.ClientSession,
+    query: str,
+    *,
+    timeout_sec: float = 60.0,
+) -> dict[str, Any]:
+    """Call diba-embed to get a 1024-dim vector for *query*."""
+    base_url = settings.diba_embed_url.rstrip("/")
+    if base_url.endswith("/v1/embeddings"):
+        prefix = base_url[:-len("/v1/embeddings")]
+        endpoints = [base_url, f"{prefix}/v1/embedding"]
+    elif base_url.endswith("/v1/embedding"):
+        prefix = base_url[:-len("/v1/embedding")]
+        endpoints = [base_url, f"{prefix}/v1/embeddings"]
+    else:
+        endpoints = [f"{base_url}/v1/embeddings", f"{base_url}/v1/embedding", base_url]
+
+    payload = {"input": query, "input_type": "query", "normalize": True}
+    headers = _build_headers()
+
+    t0 = time.time()
+    last_error = None
+    for endpoint in endpoints:
+        try:
+            async with session.post(
+                endpoint,
+                json=payload,
+                headers=headers,
+                timeout=aiohttp.ClientTimeout(total=timeout_sec),
+            ) as resp:
+                elapsed = round((time.time() - t0) * 1000, 2)
+                if resp.status == 200:
+                    data = await resp.json()
+                    if (
+                        isinstance(data, dict)
+                        and "data" in data
+                        and len(data["data"]) > 0
+                        and "embedding" in data["data"][0]
+                    ):
+                        vec = data["data"][0]["embedding"]
+                        return {"success": True, "embedding": vec, "dimension": len(vec), "elapsed_ms": elapsed}
+                    return {"success": False, "error": f"Unexpected response: {data}", "elapsed_ms": elapsed}
+                elif resp.status == 404:
+                    last_error = f"HTTP 404 on {endpoint}"
+                    continue
+                else:
+                    text = await resp.text()
+                    return {"success": False, "error": f"HTTP {resp.status}: {text[:300]}", "elapsed_ms": elapsed}
+        except Exception as exc:
+            last_error = str(exc)
+            if endpoint == endpoints[-1]:
+                break
+
+    return {"success": False, "error": f"Embedding failed: {last_error}", "elapsed_ms": round((time.time() - t0) * 1000, 2)}
+
+
+# ── Step 2: Vector Search ────────────────────────────────────────────────────
+
+async def search_vector_db(
+    embedding: list[float],
+    *,
+    limit: int = 5,
+) -> dict[str, Any]:
+    """Search top-N messages in the AI data DB via pgvector cosine distance."""
+    t0 = time.time()
+    conn = Tortoise.get_connection("ai_data")
+    vec_str = _fmt_vector(embedding)
+
+    sql = """
+        SELECT
+            m.id,
+            m.date,
+            m.text,
+            m.normalized_text,
+            m.reply_to_message_id,
+            m.reply_root_id,
+            u.title  AS sender_name,
+            m.forwarded_from,
+            1 - (m.embedding <=> $1::vector) AS similarity
+        FROM message AS m
+        LEFT JOIN "user" AS u ON u.id = m.user_id
+        WHERE m.embedding IS NOT NULL
+        ORDER BY m.embedding <=> $1::vector ASC
+        LIMIT $2;
+    """
+    rows = await conn.execute_query_dict(sql, [vec_str, limit])
+    elapsed = round((time.time() - t0) * 1000, 2)
+
+    hits: list[dict[str, Any]] = []
+    for r in rows:
+        sim = float(r.get("similarity") or 0.0)
+        date_val = r.get("date")
+        date_str = date_val.strftime("%Y-%m-%d %H:%M") if hasattr(date_val, "strftime") else str(date_val or "-")
+
+        hits.append({
+            "id": r["id"],
+            "similarity": round(sim, 4),
+            "date": date_str,
+            "sender_name": r.get("sender_name") or r.get("forwarded_from") or "ناشناس",
+            "reply_to_message_id": r.get("reply_to_message_id"),
+            "reply_root_id": r.get("reply_root_id"),
+            "text": (r.get("text") or r.get("normalized_text") or "").strip(),
+            "normalized_text": (r.get("normalized_text") or "").strip(),
+        })
+
+    return {"hits": hits, "count": len(hits), "elapsed_ms": elapsed}
+
+
+# ── Step 3: Thread Reconstruction ────────────────────────────────────────────
+
+async def reconstruct_threads(hits: list[dict[str, Any]]) -> dict[str, Any]:
+    """Group hits by reply_root_id and fetch full conversation threads."""
+    t0 = time.time()
+    conn = Tortoise.get_connection("ai_data")
+
+    roots_to_hits: dict[int, list[dict[str, Any]]] = {}
+    for hit in hits:
+        root_id = hit.get("reply_root_id") or hit["id"]
+        roots_to_hits.setdefault(root_id, []).append(hit)
+
+    threads: list[dict[str, Any]] = []
+
+    for root_id, matched_hits in roots_to_hits.items():
+        thread_sql = """
+            SELECT
+                m.id, m.date, m.text, m.normalized_text,
+                m.reply_to_message_id, m.reply_root_id,
+                u.title AS sender_name, m.forwarded_from,
+                m.like_reactions, m.dislike_reactions, m.heart_reactions
+            FROM message AS m
+            LEFT JOIN "user" AS u ON u.id = m.user_id
+            WHERE m.reply_root_id = $1
+            ORDER BY m.date ASC, m.id ASC;
+        """
+        rows = await conn.execute_query_dict(thread_sql, [root_id])
+
+        if not rows:
+            single_sql = """
+                SELECT
+                    m.id, m.date, m.text, m.normalized_text,
+                    m.reply_to_message_id, m.reply_root_id,
+                    u.title AS sender_name, m.forwarded_from,
+                    m.like_reactions, m.dislike_reactions, m.heart_reactions
+                FROM message AS m
+                LEFT JOIN "user" AS u ON u.id = m.user_id
+                WHERE m.id = $1;
+            """
+            rows = await conn.execute_query_dict(single_sql, [root_id])
+
+        matched_ids = {h["id"] for h in matched_hits}
+        best_sim = max(h["similarity"] for h in matched_hits)
+
+        messages_in_thread: list[dict[str, Any]] = []
+        lines: list[str] = []
+
+        for row in rows:
+            mid = row["id"]
+            date_val = row.get("date")
+            date_str = date_val.strftime("%Y-%m-%d %H:%M") if hasattr(date_val, "strftime") else str(date_val or "-")
+            sender = row.get("sender_name") or row.get("forwarded_from") or f"کاربر #{mid}"
+            text = (row.get("text") or row.get("normalized_text") or "").strip()
+            reply_to = row.get("reply_to_message_id")
+
+            messages_in_thread.append({
+                "id": mid,
+                "date": date_str,
+                "sender": sender,
+                "text": text,
+                "reply_to": reply_to,
+                "is_semantic_hit": mid in matched_ids,
+            })
+
+            reply_tag = f" (در پاسخ به #{reply_to})" if reply_to else ""
+            lines.append(f"[{sender} | #{mid}{reply_tag}]: {text}")
+
+        threads.append({
+            "root_id": root_id,
+            "message_count": len(messages_in_thread),
+            "matched_hits": matched_hits,
+            "matched_hit_ids": list(matched_ids),
+            "best_similarity": round(best_sim, 4),
+            "messages": messages_in_thread,
+            "combined_text": "\n".join(lines),
+        })
+
+    threads.sort(key=lambda t: t["best_similarity"], reverse=True)
+    return {"threads": threads, "thread_count": len(threads), "elapsed_ms": round((time.time() - t0) * 1000, 2)}
+
+
+# ── Step 4: Decider Pruning ──────────────────────────────────────────────────
+
+def _build_decider_payload(query: str, conversation_text: str) -> dict[str, Any]:
+    """Build /v1/systemone request body with strict Persian name-matching criteria."""
+    instructions = (
+        "آیا این گفتگو واقعاً حاوی اطلاعات مفید و مستقیماً مرتبط با پرسش کاربر است؟\n\n"
+        "معیارهای حیاتی تصمیم‌گیری:\n"
+        "۱. تطابق دقیق اسامی (بسیار مهم): به تفاوت نام افراد، اساتید، دروس و موضوعات دقت ویژه کنید. "
+        "اگر گفتگو درباره شخص، استاد یا موضوع دیگری با نام مشابه است (مثلاً نام خانوادگی متفاوت یا شخص دیگر)، "
+        "حتماً و بدون تردید باید نامرتبط (no) اعلام شود.\n"
+        "۲. وجود اطلاعات مفید: گفتگو باید حاوی اطلاعات مفید، تجربه، توضیح یا پاسخ واقعی باشد. "
+        "صرفاً پرسیدن مجدد سوال بدون دریافت پاسخ، یا پیام‌های عمومی و بی‌محتوا، مفید نیستند (no)."
+    )
+    criteria = {
+        "yes": "بله، گفتگو دقیقاً درباره همان شخص/موضوع پرسش‌شده است و حاوی اطلاعات مفید و مرتبط است.",
+        "no": "خیر، گفتگو نامرتبط است، یا درباره شخص یا موضوع دیگری با نام مشابه است، یا فاقد اطلاعات مفید است.",
+    }
+    return {
+        "state": {"user_query": query, "conversation": conversation_text},
+        "questions": {
+            "relevance_decision": {
+                "type": "choice",
+                "instructions": instructions,
+                "criteria": criteria,
+            }
+        },
+    }
+
+
+def _parse_decider_response(resp_json: dict[str, Any]) -> dict[str, Any]:
+    """Parse /v1/systemone choice response into a simple verdict dict."""
+    container = (
+        resp_json.get("answers")
+        or resp_json.get("questions")
+        or resp_json.get("data")
+        or resp_json
+    )
+
+    q_data = None
+    if isinstance(container, dict):
+        q_data = container.get("relevance_decision") or container.get("decision") or container.get("is_relevant")
+        if not q_data:
+            for v in container.values():
+                if isinstance(v, dict):
+                    q_data = v
+                    break
+
+    if not isinstance(q_data, dict):
+        q_data = container if isinstance(container, dict) else {}
+
+    choice = str(q_data.get("choice") or "").strip().lower()
+    score = q_data.get("score")
+    probs = q_data.get("probabilities") or {}
+
+    is_relevant = False
+    confidence = 0.5
+    reason = ""
+
+    if choice in ("yes", "relevant", "true", "1"):
+        is_relevant = True
+        confidence = float(probs.get(choice, probs.get("yes", 0.9))) if probs else 0.9
+        reason = "مطابقت دقیق با پرسش و حاوی اطلاعات مفید."
+    elif choice in ("no", "irrelevant", "false", "0"):
+        is_relevant = False
+        confidence = float(probs.get(choice, probs.get("no", 0.9))) if probs else 0.9
+        reason = "نامرتبط یا فاقد اطلاعات مفید."
+    elif score is not None:
+        try:
+            s_val = float(score)
+            is_relevant = s_val >= 0.5
+            confidence = s_val if is_relevant else (1.0 - s_val)
+            reason = f"تصمیم بر اساس امتیاز {s_val:.2f}"
+        except (ValueError, TypeError):
+            is_relevant = False
+    elif probs and isinstance(probs, dict):
+        p_yes = float(probs.get("yes", probs.get("relevant", 0.0)))
+        p_no = float(probs.get("no", probs.get("irrelevant", 0.0)))
+        is_relevant = p_yes > p_no
+        confidence = max(p_yes, p_no)
+        reason = f"احتمال: بله={p_yes:.2f}, خیر={p_no:.2f}"
+    else:
+        is_relevant = False
+        confidence = 0.0
+        reason = "فرمت پاسخ مدل تصمیم‌گیر ناشناخته."
+
+    return {
+        "is_relevant": is_relevant,
+        "verdict": "KEPT" if is_relevant else "PRUNED",
+        "choice": choice or ("yes" if is_relevant else "no"),
+        "confidence": round(confidence, 3),
+        "reason": reason,
+        "probabilities": probs,
+    }
+
+
+async def _evaluate_thread(
+    session: aiohttp.ClientSession,
+    query: str,
+    thread: dict[str, Any],
+    *,
+    timeout_sec: float = 60.0,
+) -> dict[str, Any]:
+    """Send one thread to mizan-decider /v1/systemone."""
+    url = settings.mizan_decider_url.rstrip("/")
+    if not url.endswith("/v1/systemone"):
+        url = f"{url}/v1/systemone"
+
+    headers = _build_headers()
+    payload = _build_decider_payload(query, thread["combined_text"])
+
+    t0 = time.time()
+    try:
+        async with session.post(
+            url,
+            json=payload,
+            headers=headers,
+            timeout=aiohttp.ClientTimeout(total=timeout_sec),
+        ) as resp:
+            elapsed = round((time.time() - t0) * 1000, 2)
+            if resp.status == 200:
+                raw = await resp.json()
+                parsed = _parse_decider_response(raw)
+                return {"success": True, "root_id": thread["root_id"], "elapsed_ms": elapsed, **parsed}
+            else:
+                text = await resp.text()
+                return {
+                    "success": False, "root_id": thread["root_id"], "elapsed_ms": elapsed,
+                    "error": f"HTTP {resp.status}: {text[:200]}",
+                    "is_relevant": False, "verdict": "ERROR (PRUNED)", "confidence": 0.0,
+                }
+    except Exception as exc:
+        return {
+            "success": False, "root_id": thread["root_id"],
+            "elapsed_ms": round((time.time() - t0) * 1000, 2),
+            "error": str(exc),
+            "is_relevant": False, "verdict": "ERROR (PRUNED)", "confidence": 0.0,
+        }
+
+
+async def prune_threads(
+    session: aiohttp.ClientSession,
+    query: str,
+    threads: list[dict[str, Any]],
+    *,
+    max_concurrency: int = 4,
+) -> dict[str, Any]:
+    """Evaluate all threads concurrently with the decider model."""
+    t0 = time.time()
+    sem = asyncio.Semaphore(max_concurrency)
+
+    async def _bound(t: dict) -> dict:
+        async with sem:
+            return await _evaluate_thread(session, query, t)
+
+    decisions = await asyncio.gather(*[_bound(t) for t in threads])
+
+    kept: list[dict[str, Any]] = []
+    pruned: list[dict[str, Any]] = []
+    for t, dec in zip(threads, decisions):
+        entry = {"thread": t, "decision": dec}
+        (kept if dec.get("is_relevant") else pruned).append(entry)
+
+    return {
+        "decisions": decisions,
+        "kept_threads": kept,
+        "pruned_threads": pruned,
+        "kept_count": len(kept),
+        "pruned_count": len(pruned),
+        "total_evaluated": len(threads),
+        "elapsed_ms": round((time.time() - t0) * 1000, 2),
+    }
+
+
+# ── Step 5: Answer Generation (IbnSina) ──────────────────────────────────────
+
+async def generate_answer(
+    session: aiohttp.ClientSession,
+    query: str,
+    kept_threads: list[dict[str, Any]],
+    *,
+    timeout_sec: float = 60.0,
+) -> dict[str, Any]:
+    """
+    Generate the final summary and answer using IbnSina-3B chat model (/v1/chat/completions).
+    Uses a simple prompt instructing the model to summarize and answer the user query based
+    on the retrieved conversation threads.
+    """
+    url = settings.ibnsina_chat_url.rstrip("/")
+    if not url.endswith("/chat/completions"):
+        if url.endswith("/v1"):
+            url = f"{url}/chat/completions"
+        else:
+            url = f"{url}/v1/chat/completions"
+
+    headers = _build_headers()
+
+    system_prompt = (
+        "شما یک دستیار هوشمند و راهنمای دانشجویی دانشگاه صنعتی قم (QUT) هستید. "
+        "با توجه به گفتگوها و پیام‌های آرشیو شده دانشجویان، پاسخی دقیق، خلاصه، منسجم و مفید به پرسش کاربر ارائه دهید. "
+        "از اطلاعات درون گفتگوها استفاده کنید و تجربیات یا نظرات مطرح‌شده توسط دانشجویان را جمع‌بندی کنید. "
+        "پاسخ باید کاملاً به زبان فارسی باشد."
+    )
+
+    context_blocks = []
+    for idx, item in enumerate(kept_threads, 1):
+        t = item["thread"]
+        context_blocks.append(f"--- گفتگوی شماره {idx} (ریشه #{t['root_id']}) ---\n{t['combined_text']}")
+
+    context_str = "\n\n".join(context_blocks)
+
+    user_prompt = (
+        f"پرسش کاربر:\n{query}\n\n"
+        f"گفتگوهای مرتبط استخراج‌شده از آرشیو:\n{context_str}\n\n"
+        "لطفاً با توجه به گفتگوهای فوق، یک پاسخ و جمع‌بندی خلاصه، دقیق و شفاف برای پرسش کاربر بنویسید و تمام نکات کلیدی را بیان کنید."
+    )
+
+    payload = {
+        "model": "ibnsina-3b",
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+        "temperature": 0.7,
+        "max_tokens": 1024,
+    }
+
+    t0 = time.time()
+    try:
+        async with session.post(
+            url,
+            json=payload,
+            headers=headers,
+            timeout=aiohttp.ClientTimeout(total=timeout_sec),
+        ) as resp:
+            elapsed = round((time.time() - t0) * 1000, 2)
+            if resp.status == 200:
+                data = await resp.json()
+                choices = data.get("choices", [])
+                if choices and "message" in choices[0]:
+                    answer_text = choices[0]["message"].get("content", "").strip()
+                    return {
+                        "success": True,
+                        "answer": answer_text,
+                        "model": data.get("model", "ibnsina-3b"),
+                        "elapsed_ms": elapsed,
+                    }
+                return {
+                    "success": False,
+                    "error": f"Invalid choices format: {data}",
+                    "elapsed_ms": elapsed,
+                }
+            else:
+                text = await resp.text()
+                return {
+                    "success": False,
+                    "error": f"HTTP {resp.status} from ibnsina: {text[:200]}",
+                    "elapsed_ms": elapsed,
+                }
+    except Exception as exc:
+        return {
+            "success": False,
+            "error": str(exc),
+            "elapsed_ms": round((time.time() - t0) * 1000, 2),
+        }
+
+
+# ── Full Pipeline ────────────────────────────────────────────────────────────
+
+async def run_qa_pipeline(
+    query: str,
+    *,
+    top_n: int = 5,
+) -> dict[str, Any]:
+    """
+    Execute the full retrieval + pruning + answer generation pipeline:
+      1) embed query
+      2) vector search
+      3) thread reconstruction
+      4) decider prune
+      5) generate answer via IbnSina chat model
+
+    Returns a dict with all step results, including the final generated answer.
+    """
+    total_t0 = time.time()
+
+    async with aiohttp.ClientSession() as session:
+        # Step 1
+        step1 = await embed_query(session, query)
+        if not step1["success"]:
+            return {
+                "success": False,
+                "error_step": 1,
+                "error": step1.get("error", "خطای ناشناخته در embedding"),
+                "step1_embedding": step1,
+                "total_elapsed_ms": round((time.time() - total_t0) * 1000, 2),
+            }
+
+        # Step 2
+        step2 = await search_vector_db(step1["embedding"], limit=top_n)
+        if step2["count"] == 0:
+            return {
+                "success": True,
+                "query": query,
+                "step1_embedding": step1,
+                "step2_search": step2,
+                "step3_threads": {"threads": [], "thread_count": 0, "elapsed_ms": 0},
+                "step4_decider": {"kept_threads": [], "pruned_threads": [], "kept_count": 0, "pruned_count": 0, "elapsed_ms": 0},
+                "step5_generation": {"success": True, "answer": "هیچ پیامی در آرشیو یافت نشد.", "elapsed_ms": 0},
+                "answer": "هیچ پیامی در آرشیو یافت نشد.",
+                "final_kept_count": 0,
+                "final_pruned_count": 0,
+                "total_elapsed_ms": round((time.time() - total_t0) * 1000, 2),
+            }
+
+        # Step 3
+        step3 = await reconstruct_threads(step2["hits"])
+
+        # Step 4
+        step4 = await prune_threads(session, query, step3["threads"])
+
+        # Step 5: Answer generation using IbnSina
+        if step4["kept_count"] > 0:
+            step5 = await generate_answer(session, query, step4["kept_threads"])
+            if not step5["success"]:
+                # Graceful fallback: model unreachable but threads are available
+                step5["answer"] = (
+                    "گفتگوهای مرتبط در آرشیو یافت شدند، اما در برقراری ارتباط با مدل ابن‌سینا مشکلی رخ داد. "
+                    "می‌توانید خلاصه و شواهد گفتگوهای بازیابی‌شده را در بخش زیر مطالعه کنید."
+                )
+        else:
+            step5 = {
+                "success": True,
+                "answer": "متأسفانه پس از ارزیابی و تطابق اسامی، گفتگوی مفیدی درباره پرسش شما پیدا نشد.",
+                "model": "none",
+                "elapsed_ms": 0,
+            }
+
+    return {
+        "success": True,
+        "query": query,
+        "step1_embedding": step1,
+        "step2_search": step2,
+        "step3_threads": step3,
+        "step4_decider": step4,
+        "step5_generation": step5,
+        "answer": step5.get("answer", ""),
+        "final_kept_count": step4["kept_count"],
+        "final_pruned_count": step4["pruned_count"],
+        "total_elapsed_ms": round((time.time() - total_t0) * 1000, 2),
+    }

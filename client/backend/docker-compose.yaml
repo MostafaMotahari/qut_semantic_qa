@@ -176,6 +176,38 @@ services:
     networks:
       - infra
 
+  # ── IbnSina-3B Chat Model (CPU) ──────────────────────────────────────────
+  # HuggingFace: https://huggingface.co/ibnsina-llm/ibnsina-3b
+  # GGUF: ibnsina-llm/ibnsina-3b (ibnsina-3b-Q8_0.gguf, ~3.2 GB)
+  # - Pure CPU execution
+  # - Q8 quantization: ibnsina-3b-Q8_0.gguf
+  # - Standard OpenAI-compatible schema: POST http://ibnsina-chat:8080/v1/chat/completions
+  # - Local Host access: 127.0.0.1:8080 (or configurable via IBNSINA_PORT)
+  # - Internal network: exposed on `infra` network as http://ibnsina-chat:8080
+
+  ibnsina-chat:
+    image: ghcr.io/ggml-org/llama.cpp:server
+    container_name: ibnsina-chat
+    restart: unless-stopped
+    command: >
+      --hf-repo ibnsina-llm/ibnsina-3b
+      --hf-file ibnsina-3b-Q8_0.gguf
+      --host 0.0.0.0
+      --port 8080
+      -c 4096
+      --threads 4
+      --fit off
+      --no-repack
+    volumes:
+      - ibnsina_models:/root/.cache/llama.cpp
+    ports:
+      # Bound to 127.0.0.1 only (accessible locally on host, hidden from public internet)
+      - "127.0.0.1:${IBNSINA_PORT:-8080}:8080"
+    expose:
+      - "8080"
+    networks:
+      - infra
+
 networks:
   infra:
     name: infra          # fixed name so external stacks can reference it
@@ -185,5 +217,6 @@ volumes:
   redis_data:
   mizan_models:
   diba_models:
+  ibnsina_models:
   letsencrypt:
   certbot-www:

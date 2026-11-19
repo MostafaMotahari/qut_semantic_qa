@@ -7,7 +7,7 @@ from aiogram.fsm.storage.redis import RedisStorage
 from redis.asyncio import Redis
 
 from app.core.config import settings
-from app.handlers import common, question
+from app.handlers import common, conversation, question
 from app.middlewares.logging import LoggingMiddleware
 from app.middlewares.user_upsert import UserUpsertMiddleware
 
@@ -27,6 +27,7 @@ def create_dispatcher() -> Dispatcher:
 
     # ── Routers ───────────────────────────────────────────────────────────
     dp.include_router(common.router)
+    dp.include_router(conversation.router)
     dp.include_router(question.router)
 
     return dp

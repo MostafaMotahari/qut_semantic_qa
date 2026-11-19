@@ -24,6 +24,13 @@ class Settings(BaseSettings):
     db_password: str = Field("postgres", alias="DB_PASSWORD")
     db_name: str = Field("tgbot", alias="DB_NAME")
 
+    # ── AI Data DB (read-only — semantic search against the archive) ─────────
+    ai_db_host: str = Field("postgres", alias="AI_DB_HOST")
+    ai_db_port: int = Field(5432, alias="AI_DB_PORT")
+    ai_db_user: str = Field("postgres", alias="AI_DB_USER")
+    ai_db_password: str = Field("postgres", alias="AI_DB_PASSWORD")
+    ai_db_name: str = Field("datasets", alias="AI_DB_NAME")
+
     # ── Redis (broker + FSM storage) ─────────────────────────────────────────
     redis_host: str = Field("redis", alias="REDIS_HOST")
     redis_port: int = Field(6379, alias="REDIS_PORT")
@@ -51,6 +58,15 @@ class Settings(BaseSettings):
         alias="DIBA_EMBED_URL",
     )
 
+    # ── IbnSina-3B Chat Model (internal CPU endpoint, OpenAI schema) ─────────
+    ibnsina_chat_url: str = Field(
+        "http://ibnsina-chat:8080/v1/chat/completions",
+        alias="IBNSINA_CHAT_URL",
+    )
+
+    # ── Optional API Key for model endpoints (e.g. Cloudflare / Colab) ───────
+    api_key: str | None = Field(None, alias="API_KEY")
+
     @property
     def db_url(self) -> str:
         return (
@@ -59,9 +75,24 @@ class Settings(BaseSettings):
         )
 
     @property
+    def ai_db_url(self) -> str:
+        return (
+            f"asyncpg://{self.ai_db_user}:{self.ai_db_password}"
+            f"@{self.ai_db_host}:{self.ai_db_port}/{self.ai_db_name}"
+        )
+
+    @property
     def redis_url(self) -> str:
         auth = f":{self.redis_password}@" if self.redis_password else ""
         return f"redis://{auth}{self.redis_host}:{self.redis_port}"
+
+    @property
+    def ibnsina_base_url(self) -> str:
+        """Base URL for OpenAI SDK client (e.g. http://ibnsina-chat:8080/v1)."""
+        url = self.ibnsina_chat_url.rstrip("/")
+        if url.endswith("/chat/completions"):
+            return url[:-len("/chat/completions")]
+        return url
 
 
 # Single shared instance — import this everywhere.

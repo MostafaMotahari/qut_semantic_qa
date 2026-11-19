@@ -8,17 +8,18 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeybo
 def main_menu() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         keyboard=[
-            [KeyboardButton(text="🔍 Ask a question")],
-            [KeyboardButton(text="ℹ️ Help")],
+            [KeyboardButton(text="🔍 پرسیدن سؤال")],
+            [KeyboardButton(text="🆕 گفتگوی جدید")],
+            [KeyboardButton(text="ℹ️ راهنما")],
         ],
         resize_keyboard=True,
-        input_field_placeholder="Choose an action…",
+        input_field_placeholder="یک گزینه را انتخاب کنید…",
     )
 
 
 def cancel() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [InlineKeyboardButton(text="❌ Cancel", callback_data="cancel")]
+            [InlineKeyboardButton(text="❌ لغو", callback_data="cancel")]
         ]
     )

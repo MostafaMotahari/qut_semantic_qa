@@ -119,7 +119,9 @@ docker compose logs -f tgbot tgbot-worker
 
 ## Database Migrations (aerich)
 
-Migrations live in `client/tgbot/migrations/` and are committed to git.
+> For full details, see the dedicated [TgBot Database & Aerich Migrations Guide](./database_and_migrations.md).
+
+The bot uses its own dedicated database (`tgbot`) and targets the `public` schema. Migrations live in `client/tgbot/migrations/` and are committed to git.
 
 ```bash
 # Run inside the tgbot container:

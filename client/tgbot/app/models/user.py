@@ -13,6 +13,7 @@ class TgBotUser(Model):
     full_name = fields.CharField(max_length=512, null=True)
     language_code = fields.CharField(max_length=16, null=True)
     is_active = fields.BooleanField(default=True)
+    active_conversation_id = fields.UUIDField(null=True)
     created_at = fields.DatetimeField(auto_now_add=True)
     updated_at = fields.DatetimeField(auto_now=True)
 

@@ -9,6 +9,7 @@ from app.core.config import settings
 TORTOISE_ORM = {
     "connections": {
         "default": settings.db_url,
+        "ai_data": settings.ai_db_url,
     },
     "apps": {
         "tgbot": {
