@@ -46,10 +46,14 @@ class Settings(BaseSettings):
     taskiq_dashboard_url: str = Field("http://taskiq-dashboard:8000", alias="TASKIQ_DASHBOARD_URL")
     taskiq_dashboard_token: str = Field("changeme", alias="TASKIQ_DASHBOARD_TOKEN")
 
-    # ── Mizan Decider Model (internal CPU endpoint) ──────────────────────────
-    mizan_decider_url: str = Field(
+    # ── Decider / Pruning Model (choice schema, local CPU or external endpoint) ──
+    decider_url: str = Field(
         "http://mizan-decider:8080/v1/systemone",
-        alias="MIZAN_DECIDER_URL",
+        validation_alias=AliasChoices("DECIDER_URL", "DECIDER_MODEL_URL", "MIZAN_DECIDER_URL", "MIZAN_URL"),
+    )
+    decider_model: str | None = Field(
+        None,
+        validation_alias=AliasChoices("DECIDER_MODEL", "DECIDER_MODEL_NAME", "MIZAN_DECIDER_MODEL", "MIZAN_MODEL"),
     )
 
     # ── Diba-Embed Model (internal CPU endpoint, OpenAI schema) ───────────────
@@ -80,9 +84,9 @@ class Settings(BaseSettings):
         None,
         validation_alias=AliasChoices("DIBA_EMBED_API_KEY", "EMBED_API_KEY", "EMBEDDER_API_KEY"),
     )
-    mizan_decider_api_key: str | None = Field(
+    decider_api_key: str | None = Field(
         None,
-        validation_alias=AliasChoices("MIZAN_DECIDER_API_KEY", "DECIDER_API_KEY"),
+        validation_alias=AliasChoices("DECIDER_API_KEY", "DECIDER_MODEL_API_KEY", "MIZAN_DECIDER_API_KEY"),
     )
     chat_api_key: str | None = Field(
         None,
@@ -93,6 +97,21 @@ class Settings(BaseSettings):
         None,
         validation_alias=AliasChoices("API_KEY", "GLOBAL_API_KEY"),
     )
+
+    @property
+    def mizan_decider_url(self) -> str:
+        """Backward-compatibility alias for decider_url."""
+        return self.decider_url
+
+    @property
+    def mizan_decider_model(self) -> str | None:
+        """Backward-compatibility alias for decider_model."""
+        return self.decider_model
+
+    @property
+    def mizan_decider_api_key(self) -> str | None:
+        """Backward-compatibility alias for decider_api_key."""
+        return self.decider_api_key
 
     @property
     def ibnsina_chat_url(self) -> str:
@@ -117,7 +136,7 @@ class Settings(BaseSettings):
     @property
     def effective_decider_api_key(self) -> str | None:
         """API key for the decider pipeline, falling back to global api_key."""
-        return self.mizan_decider_api_key or self.api_key
+        return self.decider_api_key or self.api_key
 
     @property
     def effective_chat_api_key(self) -> str | None:

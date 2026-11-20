@@ -240,7 +240,11 @@ async def reconstruct_threads(hits: list[dict[str, Any]]) -> dict[str, Any]:
 
 # ── Step 4: Decider Pruning (/v1/systemone) ──────────────────────────────────
 
-def _build_decider_payload(query: str, conversation_text: str) -> dict[str, Any]:
+def _build_decider_payload(
+    query: str,
+    conversation_text: str,
+    model: str | None = None,
+) -> dict[str, Any]:
     """Build /v1/systemone request body with strict Persian name-matching criteria."""
     instructions = (
         "آیا این گفتگو واقعاً حاوی اطلاعات مفید و مستقیماً مرتبط با پرسش کاربر است؟\n\n"
@@ -255,7 +259,7 @@ def _build_decider_payload(query: str, conversation_text: str) -> dict[str, Any]
         "yes": "بله، گفتگو دقیقاً درباره همان شخص/موضوع پرسش‌شده است و حاوی اطلاعات مفید و مرتبط است.",
         "no": "خیر، گفتگو نامرتبط است، یا درباره شخص یا موضوع دیگری با نام مشابه است، یا فاقد اطلاعات مفید است.",
     }
-    return {
+    payload: dict[str, Any] = {
         "state": {"user_query": query, "conversation": conversation_text},
         "questions": {
             "relevance_decision": {
@@ -265,6 +269,10 @@ def _build_decider_payload(query: str, conversation_text: str) -> dict[str, Any]
             }
         },
     }
+    effective_model = model or settings.decider_model
+    if effective_model:
+        payload["model"] = effective_model
+    return payload
 
 
 def _parse_decider_response(resp_json: dict[str, Any]) -> dict[str, Any]:
@@ -339,16 +347,18 @@ async def _evaluate_thread(
     thread: dict[str, Any],
     *,
     api_key: str | None = None,
+    model: str | None = None,
     timeout_sec: float = 60.0,
 ) -> dict[str, Any]:
-    """Send one thread to mizan-decider /v1/systemone."""
-    url = settings.mizan_decider_url.rstrip("/")
-    if not url.endswith("/v1/systemone"):
+    """Send one thread to decider model (/v1/systemone)."""
+    url = settings.decider_url.rstrip("/")
+    if not (url.endswith("/v1/systemone") or url.endswith("/systemone")):
         url = f"{url}/v1/systemone"
 
     effective_key = api_key if api_key is not None else settings.effective_decider_api_key
+    effective_model = model or settings.decider_model
     headers = _build_headers(effective_key)
-    payload = _build_decider_payload(query, thread["combined_text"])
+    payload = _build_decider_payload(query, thread["combined_text"], model=effective_model)
 
     t0 = time.time()
     try:
@@ -367,6 +377,7 @@ async def _evaluate_thread(
                     "root_id": thread["root_id"],
                     "elapsed_ms": elapsed,
                     "endpoint": url,
+                    "model": effective_model,
                     "payload_sent": payload,
                     "raw_response": raw,
                     **parsed,
@@ -378,6 +389,7 @@ async def _evaluate_thread(
                     "root_id": thread["root_id"],
                     "elapsed_ms": elapsed,
                     "endpoint": url,
+                    "model": effective_model,
                     "payload_sent": payload,
                     "error": f"HTTP {resp.status}: {text[:200]}",
                     "is_relevant": False,
@@ -392,6 +404,7 @@ async def _evaluate_thread(
             "root_id": thread["root_id"],
             "elapsed_ms": round((time.time() - t0) * 1000, 2),
             "endpoint": url,
+            "model": effective_model,
             "payload_sent": payload,
             "error": str(exc),
             "is_relevant": False,
@@ -408,15 +421,17 @@ async def prune_threads(
     threads: list[dict[str, Any]],
     *,
     api_key: str | None = None,
+    model: str | None = None,
     max_concurrency: int = 4,
 ) -> dict[str, Any]:
     """Evaluate all threads concurrently with the decider model."""
     t0 = time.time()
+    effective_model = model or settings.decider_model
     sem = asyncio.Semaphore(max_concurrency)
 
     async def _bound(t: dict) -> dict:
         async with sem:
-            return await _evaluate_thread(session, query, t, api_key=api_key)
+            return await _evaluate_thread(session, query, t, api_key=api_key, model=effective_model)
 
     decisions = await asyncio.gather(*[_bound(t) for t in threads])
 
@@ -433,6 +448,7 @@ async def prune_threads(
         "kept_count": len(kept),
         "pruned_count": len(pruned),
         "total_evaluated": len(threads),
+        "model": effective_model,
         "elapsed_ms": round((time.time() - t0) * 1000, 2),
     }
 
@@ -545,6 +561,7 @@ async def run_qa_pipeline(
     top_n: int | None = None,
     embed_api_key: str | None = None,
     decider_api_key: str | None = None,
+    decider_model: str | None = None,
     chat_api_key: str | None = None,
     chat_model: str | None = None,
 ) -> dict[str, Any]:
@@ -553,7 +570,7 @@ async def run_qa_pipeline(
       1) Query Embedding via Diba-Embed (/v1/embeddings)
       2) Semantic Vector Search via PostgreSQL pgvector (ORDER BY m.embedding <=> $1::vector ASC LIMIT $2)
       3) Conversation Thread Reconstruction grouping by reply_root_id
-      4) Decider & Pruning via Mizan (/v1/systemone)
+      4) Decider & Pruning via Decider Model (/v1/systemone)
       5) Answer Generation / Text Generation via Chat Model (/v1/chat/completions)
 
     Returns dictionary containing hits, decisions, and the generated answer.
@@ -596,7 +613,7 @@ async def run_qa_pipeline(
         step3 = await reconstruct_threads(step2["hits"])
 
         # Step 4: Decider pruning with /v1/systemone
-        step4 = await prune_threads(session, query, step3["threads"], api_key=decider_api_key)
+        step4 = await prune_threads(session, query, step3["threads"], api_key=decider_api_key, model=decider_model)
 
         # Step 5: Answer generation using chat model
         if step4["kept_count"] > 0:

@@ -104,8 +104,9 @@ client/
 | `TOP_N_RESULTS` | `5` | `TOP_N`, `VECTOR_SEARCH_LIMIT`, `SEARCH_TOP_N` | Number of top results to retrieve via pgvector cosine distance |
 | `DIBA_EMBED_URL` | `http://diba-embed:8080/v1/embeddings` | — | Diba-Embed endpoint for query vectorization |
 | `DIBA_EMBED_API_KEY` | *(empty / none)* | `EMBED_API_KEY`, `EMBEDDER_API_KEY` | Nullable API key for Diba (leave blank for local CPU container) |
-| `MIZAN_DECIDER_URL` | `http://mizan-decider:8080/v1/systemone` | — | Mizan-v3-3B choice model endpoint for pruning & name verification |
-| `MIZAN_DECIDER_API_KEY` | *(empty / none)* | `DECIDER_API_KEY` | Nullable API key for Mizan (leave blank for local CPU container) |
+| `DECIDER_URL` | `http://mizan-decider:8080/v1/systemone` | `DECIDER_MODEL_URL`, `MIZAN_DECIDER_URL`, `MIZAN_URL` | Decider choice model endpoint for pruning & name verification |
+| `DECIDER_MODEL` | *(empty / none)* | `DECIDER_MODEL_NAME`, `MIZAN_DECIDER_MODEL`, `MIZAN_MODEL` | Model identifier sent in decider request payload (for external endpoints / multi-model servers) |
+| `DECIDER_API_KEY` | *(empty / none)* | `DECIDER_MODEL_API_KEY`, `MIZAN_DECIDER_API_KEY` | Nullable API key for decider (leave blank for local CPU container) |
 | `CHAT_URL` | `http://ibnsina-chat:8080/v1/chat/completions` | `CHAT_MODEL_URL`, `LLM_URL`, `TEXT_GEN_URL`, `IBNSINA_CHAT_URL` | Chat completion endpoint (OpenAI schema) for final answer generation |
 | `CHAT_MODEL` | `ibnsina-3b` | `CHAT_MODEL_NAME`, `LLM_MODEL`, `IBNSINA_CHAT_MODEL` | Model identifier sent in the request payload |
 | `CHAT_API_KEY` | *(empty / none)* | `CHAT_MODEL_API_KEY`, `LLM_API_KEY`, `TEXT_GEN_API_KEY`, `OPENAI_API_KEY`, `IBNSINA_CHAT_API_KEY` | Nullable API key for chat model (leave blank for local CPU container) |
@@ -115,7 +116,7 @@ client/
 
 ## Developer Guide: Configuring AI Models & Pipeline in `.env`
 
-The QA pipeline is fully configurable via `client/tgbot/.env`. All endpoints follow the standard OpenAI API schema conventions, and API keys are completely optional (nullable). When an API key is unset or blank, no authorization headers are sent, allowing local CPU containers to work out-of-the-box. When a key is supplied, only standard `Authorization: Bearer <key>` is sent.
+The QA pipeline is fully configurable via `client/tgbot/.env`. All endpoints follow standard schema conventions, and API keys are completely optional (nullable). When an API key is unset or blank, no authorization headers are sent, allowing local CPU containers to work out-of-the-box. When a key is supplied, standard `Authorization: Bearer <key>` is sent.
 
 ### Scenario 1: Default Local CPU Stack (Docker Containers)
 
@@ -128,14 +129,14 @@ When running all models locally inside the shared `infra` Docker network via doc
 TOP_N_RESULTS=5
 
 # Internal Model Endpoints (on shared Docker "infra" network)
-MIZAN_DECIDER_URL=http://mizan-decider:8080/v1/systemone
+DECIDER_URL=http://mizan-decider:8080/v1/systemone
 DIBA_EMBED_URL=http://diba-embed:8080/v1/embeddings
 CHAT_URL=http://ibnsina-chat:8080/v1/chat/completions
 CHAT_MODEL=ibnsina-3b
 
 # Leave API keys unset or commented out for local CPU containers (no keys needed)
 # DIBA_EMBED_API_KEY=
-# MIZAN_DECIDER_API_KEY=
+# DECIDER_API_KEY=
 # CHAT_API_KEY=
 # API_KEY=
 ```
@@ -153,7 +154,7 @@ CHAT_API_KEY=sk-proj-YOUR_OPENAI_API_KEY
 
 # Keep embedder and decider on local CPU containers
 DIBA_EMBED_URL=http://diba-embed:8080/v1/embeddings
-MIZAN_DECIDER_URL=http://mizan-decider:8080/v1/systemone
+DECIDER_URL=http://mizan-decider:8080/v1/systemone
 ```
 
 #### Option B: OpenRouter
@@ -170,7 +171,18 @@ CHAT_MODEL=llama-3.1-8b-instant
 CHAT_API_KEY=gsk_YOUR_GROQ_KEY
 ```
 
-### Scenario 3: Tuning Search Depth (`TOP_N_RESULTS`)
+### Scenario 3: External Decider Model & Custom Endpoint
+
+If you want to offload Step 4 decider pruning to an external API (e.g. BeatAPI, cloud VM, or custom proxy endpoint) with a different model:
+
+```bash
+# External Decider Endpoint & Model
+DECIDER_URL=https://api.beatapi.io/v1/systemone
+DECIDER_MODEL=jev-1.13-free
+DECIDER_API_KEY=your_decider_api_key
+```
+
+### Scenario 4: Tuning Search Depth (`TOP_N_RESULTS`)
 
 The `TOP_N_RESULTS` variable governs how many raw candidate messages are retrieved from pgvector during Step 2 before passing them to thread reconstruction and decider pruning:
 
@@ -184,14 +196,15 @@ TOP_N_RESULTS=10
 
 > **Note on context limits:** Local CPU models like `ibnsina-3b` typically have a training context window of 2,048 tokens. The pipeline automatically trims context to the top 3 verified threads to prevent context overflow. Cloud models (OpenAI, OpenRouter) have much larger windows and handle larger prompts effortlessly.
 
-### Scenario 4: Remote Colab / Cloudflare Tunnels (Global `API_KEY`)
+### Scenario 5: Remote Colab / Cloudflare Tunnels (Global `API_KEY`)
 
 If you host your models on Google Colab or behind a Cloudflare tunnel protected by an access token or shared secret:
 
 ```bash
 # Set endpoints to your tunnel URLs
 DIBA_EMBED_URL=https://embed.your-tunnel.org/v1/embeddings
-MIZAN_DECIDER_URL=https://decider.your-tunnel.org/v1/systemone
+DECIDER_URL=https://decider.your-tunnel.org/v1/systemone
+# DECIDER_MODEL=mizan-v3-3b
 CHAT_URL=https://chat.your-tunnel.org/v1/chat/completions
 
 # Set the global fallback API key (automatically applied to all 3 pipelines)

@@ -193,16 +193,18 @@ def print_step_results(result: dict):
             print(f"Thread #{d['root_id']}: {verdict} - {d['reason']}")
 
 
-async def interactive_loop(colab_url: str, default_n: int = 5, api_key: str = ""):
+async def interactive_loop(colab_url: str, default_n: int = 5, api_key: str = "", decider_model: Optional[str] = None):
     """Main interactive prompt loop."""
     print()
     key_display = f"{api_key[:6]}..." if len(api_key) > 6 else (api_key or "None")
+    model_display = decider_model or "default"
     if HAS_RICH and console:
         console.print(
             Panel(
                 f"[bold green]Connected to PostgreSQL Database[/bold green]\n"
                 f"[bold]Base URL:[/bold] [cyan]{colab_url}[/cyan]\n"
-                f"[bold]X-API-Key:[/bold] [yellow]{key_display}[/yellow]\n\n"
+                f"[bold]X-API-Key:[/bold] [yellow]{key_display}[/yellow]\n"
+                f"[bold]Decider Model:[/bold] [magenta]{model_display}[/magenta]\n\n"
                 f"• Enter your search query in Persian or English.\n"
                 f"• Type [bold red]q[/bold red] or [bold red]exit[/bold red] to quit.\n"
                 f"[dim]Tip: You can also use the Web UI at http://localhost:8000[/dim]",
@@ -212,7 +214,7 @@ async def interactive_loop(colab_url: str, default_n: int = 5, api_key: str = ""
         )
     else:
         print("=== QUT Semantic QA - Pipeline ===")
-        print(f"Base URL: {colab_url} | API Key: {key_display}")
+        print(f"Base URL: {colab_url} | API Key: {key_display} | Decider Model: {model_display}")
         print("Type 'q' or 'exit' to quit.\n")
 
     current_n = default_n
@@ -238,10 +240,10 @@ async def interactive_loop(colab_url: str, default_n: int = 5, api_key: str = ""
         try:
             if HAS_RICH and console:
                 with console.status("[bold cyan]Running complete workflow (Embedding -> DB Search -> Threads -> Decider)..."):
-                    result = await run_complete_workflow(query, colab_url, top_n=current_n, api_key=api_key)
+                    result = await run_complete_workflow(query, colab_url, top_n=current_n, api_key=api_key, decider_model=decider_model)
             else:
                 print("Running complete workflow...")
-                result = await run_complete_workflow(query, colab_url, top_n=current_n, api_key=api_key)
+                result = await run_complete_workflow(query, colab_url, top_n=current_n, api_key=api_key, decider_model=decider_model)
 
             print_step_results(result)
 
@@ -280,19 +282,26 @@ async def main():
         default=None,
         help="Run a single search query non-interactively and exit.",
     )
+    parser.add_argument(
+        "--decider-model",
+        type=str,
+        default=os.getenv("DECIDER_MODEL", os.getenv("DECIDER_MODEL_NAME", os.getenv("MIZAN_DECIDER_MODEL", os.getenv("MIZAN_MODEL", None)))),
+        help="Decider model name (e.g. for external endpoints).",
+    )
 
     args = parser.parse_args()
     colab_url = resolve_endpoint_url(args.url)
     api_key = (args.api_key or API_KEY).strip()
+    decider_model = (args.decider_model or "").strip() or None
 
     await Tortoise.init(TORTOISE_ORM)
 
     try:
         if args.query:
-            result = await run_complete_workflow(args.query, colab_url, top_n=args.top_n, api_key=api_key)
+            result = await run_complete_workflow(args.query, colab_url, top_n=args.top_n, api_key=api_key, decider_model=decider_model)
             print_step_results(result)
         else:
-            await interactive_loop(colab_url, default_n=args.top_n, api_key=api_key)
+            await interactive_loop(colab_url, default_n=args.top_n, api_key=api_key, decider_model=decider_model)
     finally:
         await Tortoise.close_connections()
 

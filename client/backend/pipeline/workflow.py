@@ -16,6 +16,10 @@ from tortoise import Tortoise
 
 DEFAULT_BASE_URL = os.getenv("COLAB_URL", "https://your-random-subdomain.trycloudflare.com")
 DEFAULT_API_KEY = os.getenv("API_KEY", "")
+DEFAULT_DECIDER_MODEL = os.getenv(
+    "DECIDER_MODEL",
+    os.getenv("DECIDER_MODEL_NAME", os.getenv("MIZAN_DECIDER_MODEL", os.getenv("MIZAN_MODEL", ""))),
+)
 
 
 def format_vector(vector: List[float]) -> str:
@@ -278,7 +282,11 @@ async def reconstruct_threads_for_hits(hits: List[Dict[str, Any]]) -> Dict[str, 
     }
 
 
-def build_systemone_payload(query: str, conversation_text: str) -> Dict[str, Any]:
+def build_systemone_payload(
+    query: str,
+    conversation_text: str,
+    model: Optional[str] = None,
+) -> Dict[str, Any]:
     """
     Construct /v1/systemone decider request payload.
     Emphasizes strict name verification and information relevance.
@@ -298,7 +306,7 @@ def build_systemone_payload(query: str, conversation_text: str) -> Dict[str, Any
         "no": "خیر، گفتگو نامرتبط است، یا درباره شخص یا موضوع دیگری با نام مشابه است، یا فاقد اطلاعات مفید است.",
     }
 
-    return {
+    payload: Dict[str, Any] = {
         "state": {
             "user_query": query,
             "conversation": conversation_text,
@@ -311,6 +319,10 @@ def build_systemone_payload(query: str, conversation_text: str) -> Dict[str, Any
             }
         },
     }
+    effective_model = model or (DEFAULT_DECIDER_MODEL if DEFAULT_DECIDER_MODEL else None)
+    if effective_model:
+        payload["model"] = effective_model
+    return payload
 
 
 def parse_systemone_response(resp_json: Dict[str, Any]) -> Dict[str, Any]:
@@ -391,12 +403,14 @@ async def evaluate_single_thread(
     thread: Dict[str, Any],
     base_url: str,
     api_key: Optional[str] = None,
+    model: Optional[str] = None,
     timeout_sec: float = 60.0,
 ) -> Dict[str, Any]:
     """Send one conversation thread to /v1/systemone decider model with X-API-Key."""
     endpoint = f"{base_url.rstrip('/')}/v1/systemone"
     headers = build_request_headers(api_key)
-    payload = build_systemone_payload(query, thread["combined_text"])
+    effective_model = model or (DEFAULT_DECIDER_MODEL if DEFAULT_DECIDER_MODEL else None)
+    payload = build_systemone_payload(query, thread["combined_text"], model=effective_model)
 
     start_time = time.time()
     try:
@@ -415,6 +429,7 @@ async def evaluate_single_thread(
                     "root_id": thread["root_id"],
                     "elapsed_ms": elapsed_ms,
                     "endpoint": endpoint,
+                    "model": effective_model,
                     "payload_sent": payload,
                     "raw_response": raw_json,
                     **parsed,
@@ -426,6 +441,7 @@ async def evaluate_single_thread(
                     "root_id": thread["root_id"],
                     "elapsed_ms": elapsed_ms,
                     "endpoint": endpoint,
+                    "model": effective_model,
                     "payload_sent": payload,
                     "error": f"HTTP {resp.status}: {text[:200]}",
                     "is_relevant": False,
@@ -441,6 +457,7 @@ async def evaluate_single_thread(
             "root_id": thread["root_id"],
             "elapsed_ms": elapsed_ms,
             "endpoint": endpoint,
+            "model": effective_model,
             "payload_sent": payload,
             "error": str(e),
             "is_relevant": False,
@@ -457,6 +474,7 @@ async def prune_threads_with_decider(
     threads: List[Dict[str, Any]],
     base_url: str,
     api_key: Optional[str] = None,
+    model: Optional[str] = None,
     max_concurrency: int = 4,
 ) -> Dict[str, Any]:
     """
@@ -464,10 +482,11 @@ async def prune_threads_with_decider(
     """
     start_time = time.time()
     sem = asyncio.Semaphore(max_concurrency)
+    effective_model = model or (DEFAULT_DECIDER_MODEL if DEFAULT_DECIDER_MODEL else None)
 
     async def _bound_eval(t):
         async with sem:
-            return await evaluate_single_thread(session, query, t, base_url, api_key=api_key)
+            return await evaluate_single_thread(session, query, t, base_url, api_key=api_key, model=effective_model)
 
     decisions = await asyncio.gather(*[_bound_eval(t) for t in threads])
     elapsed_ms = round((time.time() - start_time) * 1000, 2)
@@ -492,6 +511,7 @@ async def prune_threads_with_decider(
         "kept_count": len(kept_threads),
         "pruned_count": len(pruned_threads),
         "total_evaluated": len(threads),
+        "model": effective_model,
         "elapsed_ms": elapsed_ms,
     }
 
@@ -501,6 +521,7 @@ async def run_complete_workflow(
     base_url: str,
     top_n: int = 5,
     api_key: Optional[str] = None,
+    decider_model: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Full end-to-end execution of the QUT Semantic QA workflow:
@@ -543,7 +564,7 @@ async def run_complete_workflow(
         step3 = await reconstruct_threads_for_hits(step2["hits"])
 
         # Step 4: Decider / Pruning Model
-        step4 = await prune_threads_with_decider(session, query, step3["threads"], base_url, api_key=api_key)
+        step4 = await prune_threads_with_decider(session, query, step3["threads"], base_url, api_key=api_key, model=decider_model)
 
     total_elapsed_ms = round((time.time() - total_start) * 1000, 2)
 

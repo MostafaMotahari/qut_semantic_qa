@@ -57,9 +57,16 @@ async def handle_pipeline(request: web.Request) -> web.Response:
     base_url = (body.get("base_url") or DEFAULT_BASE_URL).strip()
     api_key = (body.get("api_key") or DEFAULT_API_KEY).strip()
     top_n = int(body.get("top_n") or 5)
+    decider_model = body.get("decider_model") or body.get("model") or None
 
     try:
-        result = await run_complete_workflow(query=query, base_url=base_url, top_n=top_n, api_key=api_key)
+        result = await run_complete_workflow(
+            query=query,
+            base_url=base_url,
+            top_n=top_n,
+            api_key=api_key,
+            decider_model=decider_model,
+        )
         return web.json_response(result)
     except Exception as e:
         return web.json_response({"success": False, "error": str(e)}, status=500)
