@@ -26,6 +26,34 @@ from app.services.qa_pipeline import run_qa_pipeline
 logger = logging.getLogger(__name__)
 
 
+def _split_text(text: str, max_chars: int = 3800) -> list[str]:
+    """Split long text into safe chunks for Telegram delivery, preserving paragraph boundaries."""
+    if len(text) <= max_chars:
+        return [text]
+
+    chunks: list[str] = []
+    remaining = text
+    while remaining:
+        if len(remaining) <= max_chars:
+            chunks.append(remaining)
+            break
+
+        split_idx = remaining.rfind("\n\n", 0, max_chars)
+        if split_idx == -1:
+            split_idx = remaining.rfind("\n", 0, max_chars)
+        if split_idx == -1:
+            split_idx = remaining.rfind(" ", 0, max_chars)
+        if split_idx == -1:
+            split_idx = max_chars
+
+        chunk = remaining[:split_idx].strip()
+        if chunk:
+            chunks.append(chunk)
+        remaining = remaining[split_idx:].strip()
+
+    return chunks or [text]
+
+
 async def _send_safe(bot: Bot, chat_id: int, text: str) -> TgMessage:
     """Send message with Markdown, falling back to plain text if parsing fails."""
     try:
@@ -146,55 +174,28 @@ async def process_question(
                 },
             )
 
-            # 2. Format result for user: AI answer + search stats + thread evidence
-            answer_section = f"💬 *پاسخ و تحلیل هوشمند:*\n\n{answer}" if answer else ""
-            stats_section = (
-                f"📊 *آمار جستجو:*\n"
-                f"• گفتگوهای معتبر: {kept_count} مورد (از {kept_count + pruned_count} مورد بررسی‌شده)\n"
-                f"• زمان پردازش: {total_elapsed:.0f} میلی‌ثانیه"
-            )
-            if answer_section:
-                main_text = f"{answer_section}\n\n────────────────────\n{stats_section}"
-            else:
-                main_text = stats_section
-
-            details_parts: list[str] = ["🔍 *شواهد و جزئیات گفتگوهای بازیابی‌شده:*"]
-            for idx, entry in enumerate(kept_threads, 1):
-                t = entry["thread"]
-                dec = entry["decision"]
-                conf = dec.get("confidence", 0)
-                preview = t["combined_text"]
-                if len(preview) > 500:
-                    preview = preview[:500] + "…"
-
-                details_parts.append(
-                    f"🔹 *گفتگوی {idx}* (شناسه ریشه: #{t['root_id']} | شباهت: {t['best_similarity']:.2f} | اطمینان: {conf:.0%}):\n"
-                    f"{preview}"
-                )
-
-            details_text = "\n\n".join(details_parts)
-            combined = f"{main_text}\n\n{details_text}"
+            # 2. Final message for user: pure AI answer (pruning results excluded)
+            final_text = answer.strip() if answer else "متأسفانه پاسخی برای این سؤال یافت نشد."
 
             # Store assistant message in conversation
             await ConversationRepository.add_message(
                 conv_id,
                 role=MessageRole.ASSISTANT,
-                content=combined,
+                content=final_text,
             )
 
-            if len(combined) <= 3800:
-                sent = await _send_safe(bot, chat_id, combined)
-            else:
-                sent = await _send_safe(bot, chat_id, main_text)
-                if len(details_text) > 3800:
-                    details_text = details_text[:3800] + "\n… [سایر گفتگوها به دلیل طولانی بودن کوتاه شد]"
-                await _send_safe(bot, chat_id, details_text)
+            # Deliver response (split across messages if exceeding Telegram single-message limits)
+            chunks = _split_text(final_text, max_chars=3800)
+            sent = None
+            for chunk in chunks:
+                sent = await _send_safe(bot, chat_id, chunk)
 
-            await QueryLogRepository.mark_done(task_id, sent.message_id)
+            if sent:
+                await QueryLogRepository.mark_done(task_id, sent.message_id)
 
         else:
-            # No relevant threads found after pruning
-            no_result_text = result.get("answer") or "متأسفانه هیچ گفتگوی مرتبطی پس از بررسی مدل تصمیم‌گیرنده در آرشیو پیدا نشد."
+            # No relevant threads found
+            no_result_text = result.get("answer") or "متأسفانه گفتگوی مرتبطی درباره این پرسش در آرشیو پیدا نشد."
             await ConversationRepository.add_system_message(
                 conv_id,
                 content=no_result_text,
@@ -216,9 +217,8 @@ async def process_question(
             sent = await _send_safe(
                 bot,
                 chat_id,
-                f"🤷 *نتیجه جستجو:*\n\n"
                 f"{no_result_text}\n\n"
-                f"می‌توانید سؤالتان را با کلمات دیگری مطرح کنید.",
+                f"می‌توانید سؤالتان را با کلمات یا نام‌های دیگری مطرح کنید.",
             )
             await QueryLogRepository.mark_done(task_id, sent.message_id)
 

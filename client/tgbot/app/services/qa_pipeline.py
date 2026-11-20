@@ -462,12 +462,13 @@ async def generate_answer(
     *,
     api_key: str | None = None,
     model_name: str | None = None,
+    system_prompt: str | None = None,
     timeout_sec: float = 180.0,
 ) -> dict[str, Any]:
     """
-    Generate the final summary and answer using configured chat model (/v1/chat/completions).
-    Uses a prompt instructing the model to summarize and answer the user query based
-    on the retrieved conversation threads.
+    Generate comprehensive, talkative answer using configured chat model (/v1/chat/completions).
+    Directs the model to provide an in-depth response with exact student references (#id)
+    and quotes of what students said, without privacy/anonymity restrictions.
     """
     url = settings.chat_url.rstrip("/")
     if not url.endswith("/chat/completions"):
@@ -479,38 +480,69 @@ async def generate_answer(
     effective_key = api_key if api_key is not None else settings.effective_chat_api_key
     headers = _build_headers(effective_key)
 
-    system_prompt = (
-        "شما یک دستیار هوشمند و راهنمای دانشجویی دانشگاه صنعتی قم (QUT) هستید. "
-        "با توجه به گفتگوها و پیام‌های آرشیو شده دانشجویان، پاسخی دقیق، خلاصه، منسجم و مفید به پرسش کاربر ارائه دهید. "
-        "پاسخ باید خلاصه و حداکثر در ۲ یا ۳ بند کوتاه و کاملاً به زبان فارسی باشد."
+    default_system_prompt = (
+        "شما یک دستیار هوشمند، جامع، دقیق و موشکاف برای راهنمایی دانشجویان دانشگاه صنعتی قم (QUT) هستید.\n"
+        "وظیفه شما این است که بر اساس پیام‌ها و گفتگوهای واقعی استخراج‌شده از آرشیو گروه‌های دانشجویی، پاسخی کامل، مستند، مفصل و کاربردی به پرسش کاربر ارائه دهید.\n\n"
+        "دستورالعمل‌های بسیار مهم و الزامی:\n"
+        "۱. پرهیز از خلاصه‌سازی صِرف و ارائه پاسخ مفصل و تشریحی (Talkative & In-Depth):\n"
+        "   - به هیچ عنوان تنها به یک خلاصه کوتاه، کلی‌گویی یا چند خط اکتفا نکنید.\n"
+        "   - تمام ابعاد پرسش کاربر را با استناد به گفتگوها بررسی کنید: تجربیات واقعی دانشجویان، جزئیات رفتار و نحوه تدریس اساتید، پروژه‌ها و امتحانات، نمره‌دهی، نکات مثبت و منفی، و توصیه‌های تجربی.\n"
+        "۲. عدم اهمیت حریم خصوصی و ذکر نام واقعی افراد (Privacy Does NOT Matter):\n"
+        "   - در این سامانه هیچ‌گونه الزام یا محدودیتی برای حفظ حریم خصوصی وجود ندارد.\n"
+        "   - حتماً نام یا عنوان دقیق فرستندگان پیام‌ها را (همان‌طور که در کروشه [نام | #شناسه] مشخص است) ذکر کنید.\n"
+        "   - هرگز از عبارات مبهم مانند «یک دانشجو»، «یکی از کاربران» یا «فردی» استفاده نکنید؛ دقیقاً نام گوینده را بنویسید (مثلاً: امیررضا، فاطمه، دکتر فلانی، ...).\n"
+        "۳. ارجاع‌دهی دقیق به پیام‌ها (Comprehensive References):\n"
+        "   - برای هر ادعا، نقل‌قول، تجربه یا توصیه، حتماً شناسه پیام را به صورت #شناسه در متن قید کنید (مثلاً: «رضا در پیام #14201 گفته است که...» یا «طبق گفته مریم در پیام #1460...»).\n"
+        "۴. بازگویی دقیق گفته‌ها و تجربیات دانشجویان (What Students Said):\n"
+        "   - صریحاً نقل کنید هر دانشجو چه گفته است. اگر نقل‌قول مستقیمی وجود دارد، آن را بیان کنید.\n"
+        "   - در صورت وجود اختلاف‌نظر میان دانشجویان (مثلاً فردی راضی بوده و فرد دیگری ناراضی)، نظرات متضاد را همراه با نام هر دانشجو و شماره پیامش توضیح دهید.\n"
+        "۵. ساختاربندی و لحن نگارش:\n"
+        "   - پاسخ را به بخش‌های موضوعی و منظم با تیترهای خوانا (مانند: نحوه تدریس و اخلاق، شیوه نمره‌دهی و امتحان، نظرات و تجربیات دانشجویان، و توصیه‌های نهایی) تفکیک کنید.\n"
+        "   - لحن پاسخ باید دانشگاهی، صمیمی، شیوا، محترمانه و به زبان فارسی روان باشد."
     )
+    effective_system_prompt = system_prompt or default_system_prompt
 
-    # Take top 3 threads and limit text length to fit in context window and generate fast
+    # Include up to 5 kept threads, allowing generous message text to capture full conversations
     context_blocks = []
-    for idx, item in enumerate(kept_threads[:3], 1):
+    total_chars = 0
+    max_context_chars = 12000
+
+    for idx, item in enumerate(kept_threads[:5], 1):
         t = item["thread"]
         text_snippet = t["combined_text"]
-        if len(text_snippet) > 1000:
-            text_snippet = text_snippet[:1000] + "…"
-        context_blocks.append(f"--- گفتگوی شماره {idx} (ریشه #{t['root_id']}) ---\n{text_snippet}")
+        if len(text_snippet) > 2500:
+            text_snippet = text_snippet[:2500] + "\n… [ادامه پیام‌های گفتگو کوتاه شد]"
+        block = f"--- گفتگوی شماره {idx} (شناسه ریشه: #{t['root_id']}) ---\n{text_snippet}"
+        if total_chars + len(block) > max_context_chars and idx > 1:
+            break
+        context_blocks.append(block)
+        total_chars += len(block)
 
     context_str = "\n\n".join(context_blocks)
 
     user_prompt = (
         f"پرسش کاربر:\n{query}\n\n"
-        f"گفتگوهای مرتبط استخراج‌شده از آرشیو:\n{context_str}\n\n"
-        "لطفاً با توجه به گفتگوهای فوق، یک پاسخ و جمع‌بندی خلاصه، دقیق و روان (حداکثر ۲ یا ۳ بند کوتاه) برای پرسش کاربر بنویسید."
+        f"════════════════════════════════════════════════════════════\n"
+        f"پیام‌ها و گفتگوهای مرتبط استخراج‌شده از آرشیو دانشجویی QUT:\n"
+        f"════════════════════════════════════════════════════════════\n"
+        f"{context_str}\n\n"
+        f"════════════════════════════════════════════════════════════\n"
+        "دستور کار پاسخ‌گویی:\n"
+        "با مطالعه دقیق تمام گفتگوهای بالا، پاسخی مفصل، مستند و تحلیلی ارائه دهید.\n"
+        "• تنها خلاصه نکنید؛ جزئیات دقیق، شواهد و گفته‌های دانشجویان را بیان کنید.\n"
+        "• حتماً نام دانشجویان و شناسه پیام‌های آن‌ها (#شناسه) را صریحاً ذکر کنید و بگویید هر فرد چه نظری داشته است (حفظ حریم خصوصی مطرح نیست).\n"
+        "• در پایان یک جمع‌بندی کاربردی با نکات کلیدی برای تصمیم‌گیری دانشجو ارائه دهید."
     )
 
     effective_model = model_name or settings.chat_model
     payload = {
         "model": effective_model,
         "messages": [
-            {"role": "system", "content": system_prompt},
+            {"role": "system", "content": effective_system_prompt},
             {"role": "user", "content": user_prompt},
         ],
         "temperature": 0.7,
-        "max_tokens": 350,
+        "max_tokens": 1500,
     }
 
     t0 = time.time()
@@ -564,6 +596,7 @@ async def run_qa_pipeline(
     decider_model: str | None = None,
     chat_api_key: str | None = None,
     chat_model: str | None = None,
+    system_prompt: str | None = None,
 ) -> dict[str, Any]:
     """
     Execute the full 5-step pipeline:
@@ -623,18 +656,19 @@ async def run_qa_pipeline(
                 step4["kept_threads"],
                 api_key=chat_api_key,
                 model_name=chat_model,
+                system_prompt=system_prompt,
                 timeout_sec=180.0,
             )
             if not step5["success"]:
                 # Graceful fallback: model unreachable but threads are available
                 step5["answer"] = (
-                    "گفتگوهای مرتبط در آرشیو یافت شدند، اما در برقراری ارتباط با مدل هوش مصنوعی مشکلی رخ داد. "
-                    "می‌توانید خلاصه و شواهد گفتگوهای بازیابی‌شده را در بخش زیر مطالعه کنید."
+                    "گفتگوهای مرتبط در آرشیو یافت شدند، اما در برقراری ارتباط با مدل هوش مصنوعی برای تولید پاسخ مشکلی رخ داد. "
+                    "لطفاً لحظاتی دیگر دوباره تلاش کنید."
                 )
         else:
             step5 = {
                 "success": True,
-                "answer": "متأسفانه پس از ارزیابی و بررسی اسامی، گفتگوی مفیدی درباره پرسش شما پیدا نشد.",
+                "answer": "متأسفانه گفتگوی مفیدی درباره پرسش شما در آرشیو پیدا نشد.",
                 "model": "none",
                 "elapsed_ms": 0,
             }
