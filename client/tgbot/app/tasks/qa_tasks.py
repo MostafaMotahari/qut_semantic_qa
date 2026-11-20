@@ -5,8 +5,10 @@ The worker process imports this module so all tasks are discovered.
 The bot process imports it only to call `.kiq()` on tasks.
 """
 
+import html
 import json
 import logging
+import re
 from typing import Any
 import uuid
 
@@ -54,12 +56,59 @@ def _split_text(text: str, max_chars: int = 3800) -> list[str]:
     return chunks or [text]
 
 
+def _markdown_to_telegram_html(text: str) -> str:
+    """
+    Convert markdown-formatted LLM response (blockquotes with '>', bold with '*')
+    into Telegram-compliant HTML so blockquotes render natively as Telegram quote cards.
+    """
+    lines = text.split("\n")
+    out_lines: list[str] = []
+    quote_buf: list[str] = []
+
+    def _flush_quote():
+        nonlocal quote_buf
+        if quote_buf:
+            content = "\n".join(quote_buf)
+            out_lines.append(f"<blockquote>{content}</blockquote>")
+            quote_buf = []
+
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith(">"):
+            quote_content = stripped[1:].strip()
+            quote_buf.append(html.escape(quote_content))
+        else:
+            if quote_buf:
+                _flush_quote()
+            out_lines.append(html.escape(line))
+
+    if quote_buf:
+        _flush_quote()
+
+    result = "\n".join(out_lines)
+    result = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", result)
+    result = re.sub(r"\*(.+?)\*", r"<b>\1</b>", result)
+    result = re.sub(r"`(.+?)`", r"<code>\1</code>", result)
+    return result
+
+
 async def _send_safe(bot: Bot, chat_id: int, text: str) -> TgMessage:
-    """Send message with Markdown, falling back to plain text if parsing fails."""
+    """Send message with Telegram HTML rich formatting (native blockquotes), falling back to Markdown or plain text."""
+    # 1. Attempt Telegram rich HTML (renders native blockquotes and bold tags)
+    try:
+        html_text = _markdown_to_telegram_html(text)
+        return await bot.send_message(chat_id, html_text, parse_mode="HTML")
+    except Exception:
+        pass
+
+    # 2. Attempt standard Markdown
     try:
         return await bot.send_message(chat_id, text, parse_mode="Markdown")
     except Exception:
-        return await bot.send_message(chat_id, text, parse_mode=None)
+        pass
+
+    # 3. Plain text fallback
+    return await bot.send_message(chat_id, text, parse_mode=None)
 
 
 # ── Broker lifecycle hooks ────────────────────────────────────────────────────

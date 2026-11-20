@@ -1,0 +1,128 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="100%" height="100%">
+  <defs>
+    <!-- Background Gradient: Deep Oceanic Navy to Midnight Black -->
+    <linearGradient id="bg2" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0a1428"/>
+      <stop offset="40%" stop-color="#070c18"/>
+      <stop offset="100%" stop-color="#020409"/>
+    </linearGradient>
+
+    <!-- Deep Blue Radial Bloom -->
+    <radialGradient id="bloom2" cx="50%" cy="50%" r="60%">
+      <stop offset="0%" stop-color="#1e40af" stop-opacity="0.35"/>
+      <stop offset="40%" stop-color="#0f2b5c" stop-opacity="0.15"/>
+      <stop offset="85%" stop-color="#070d1d" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Glowing Vector Cyan to Cobalt Gradient -->
+    <linearGradient id="cyberBlue" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="45%" stop-color="#2563eb"/>
+      <stop offset="100%" stop-color="#1d4ed8"/>
+    </linearGradient>
+
+    <linearGradient id="cyberCyan" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#06b6d4"/>
+      <stop offset="50%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#60a5fa"/>
+    </linearGradient>
+
+    <linearGradient id="whiteRim" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.3"/>
+      <stop offset="50%" stop-color="#38bdf8" stop-opacity="0.1"/>
+      <stop offset="100%" stop-color="#1e3a8a" stop-opacity="0.05"/>
+    </linearGradient>
+
+    <!-- Filter for Luminous Glow -->
+    <filter id="glow2" x="-25%" y="-25%" width="150%" height="150%">
+      <feGaussianBlur stdDeviation="6" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+
+    <filter id="shadow2" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="12" stdDeviation="16" flood-color="#01040a" flood-opacity="0.9"/>
+    </filter>
+  </defs>
+
+  <!-- 1:1 Canvas -->
+  <rect x="0" y="0" width="512" height="512" fill="url(#bg2)"/>
+  <rect x="0" y="0" width="512" height="512" fill="url(#bloom2)"/>
+
+  <!-- Geometric Concentric Orbit Arcs (Vector Space Geometry) -->
+  <g opacity="0.18" stroke="#38bdf8" stroke-width="1.2" fill="none">
+    <ellipse cx="256" cy="256" rx="210" ry="210" stroke-dasharray="6 10"/>
+    <ellipse cx="256" cy="256" rx="170" ry="170" stroke-dasharray="4 8"/>
+    <ellipse cx="256" cy="256" rx="130" ry="130" stroke-dasharray="2 6"/>
+  </g>
+
+  <!-- Constellation Nodes & Semantic Connectors -->
+  <g opacity="0.3" stroke="#60a5fa" stroke-width="1.5">
+    <line x1="80" y1="200" x2="140" y2="256"/>
+    <line x1="140" y1="256" x2="100" y2="340"/>
+    <line x1="432" y1="200" x2="372" y2="256"/>
+    <line x1="372" y1="256" x2="412" y2="340"/>
+    <circle cx="80" cy="200" r="3.5" fill="#38bdf8"/>
+    <circle cx="100" cy="340" r="3" fill="#38bdf8"/>
+    <circle cx="432" cy="200" r="3.5" fill="#38bdf8"/>
+    <circle cx="412" cy="340" r="3" fill="#38bdf8"/>
+  </g>
+
+  <!-- Main Central Emblem (QSQ Integrated Monogram) -->
+  <g filter="url(#shadow2)">
+    
+    <!-- Central Flow Ribbon (S) -->
+    <path d="M 285,175 
+             C 260,150 220,150 200,175 
+             C 180,200 185,230 225,248 
+             L 287,272 
+             C 327,290 332,320 312,345 
+             C 292,370 252,370 227,345"
+          fill="none" 
+          stroke="url(#cyberCyan)" 
+          stroke-width="26" 
+          stroke-linecap="round" 
+          stroke-linejoin="round"
+          filter="url(#glow2)"/>
+
+    <!-- Left 'Q' Interlocking Ring -->
+    <circle cx="155" cy="256" r="62" fill="none" stroke="url(#cyberBlue)" stroke-width="22" filter="url(#glow2)"/>
+    <!-- Dynamic Vector Pointer Tail for Left Q -->
+    <path d="M 195,296 L 222,328" stroke="url(#cyberCyan)" stroke-width="22" stroke-linecap="round"/>
+    <!-- Luminous Vector Pivot Point -->
+    <circle cx="222" cy="328" r="6" fill="#ffffff" filter="url(#glow2)"/>
+
+    <!-- Right 'Q' Interlocking Ring -->
+    <circle cx="357" cy="256" r="62" fill="none" stroke="url(#cyberBlue)" stroke-width="22" filter="url(#glow2)"/>
+    <!-- Dynamic Vector Pointer Tail for Right Q -->
+    <path d="M 397,296 L 424,328" stroke="url(#cyberCyan)" stroke-width="22" stroke-linecap="round"/>
+    <!-- Luminous Vector Pivot Point -->
+    <circle cx="424" cy="328" r="6" fill="#ffffff" filter="url(#glow2)"/>
+
+    <!-- Central Semantic Pulse Hub (Inner S Center) -->
+    <circle cx="256" cy="260" r="8" fill="#38bdf8" filter="url(#glow2)"/>
+    <circle cx="256" cy="260" r="3.5" fill="#ffffff"/>
+  </g>
+
+  <!-- Clean Precision Monogram Footprint: Modern High-Tech 'Q S Q' -->
+  <!-- Subtle futuristic micro-label at bottom center -->
+  <text x="256" y="440" 
+        font-family="'SF Pro Display', 'Inter', 'Vazirmatn', system-ui, sans-serif" 
+        font-size="28" 
+        font-weight="800" 
+        letter-spacing="14" 
+        fill="#93c5fd" 
+        fill-opacity="0.85" 
+        text-anchor="middle">QSQ</text>
+
+  <!-- Top vector coordinate ticks -->
+  <g opacity="0.25" stroke="#38bdf8" stroke-width="1.5">
+    <line x1="240" y1="56" x2="272" y2="56"/>
+    <line x1="256" y1="48" x2="256" y2="64"/>
+  </g>
+
+  <!-- Sleek 1:1 Rounded Outer Frame -->
+  <rect x="20" y="20" width="472" height="472" rx="100" fill="none" stroke="url(#whiteRim)" stroke-width="1.5"/>
+</svg>

@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>QSQ — Logo Design Variations (1:1 Dark Blue)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --bg: #050a14;
+      --card-bg: #091224;
+      --border: #142447;
+      --accent: #38bdf8;
+      --accent-glow: rgba(56, 189, 248, 0.25);
+      --text: #f0f6fc;
+      --text-muted: #8b9bb4;
+      --font: 'Space Grotesk', system-ui, -apple-system, sans-serif;
+      --mono: 'JetBrains Mono', monospace;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font);
+      padding: 40px 24px 80px;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+
+    header {
+      text-align: center;
+      max-width: 760px;
+      margin-bottom: 48px;
+    }
+
+    .badge {
+      display: inline-block;
+      padding: 6px 14px;
+      border-radius: 9999px;
+      background: rgba(56, 189, 248, 0.1);
+      border: 1px solid rgba(56, 189, 248, 0.3);
+      color: var(--accent);
+      font-size: 13px;
+      font-weight: 600;
+      letter-spacing: 1px;
+      text-transform: uppercase;
+      margin-bottom: 16px;
+    }
+
+    h1 {
+      font-size: 38px;
+      font-weight: 700;
+      letter-spacing: -0.5px;
+      margin-bottom: 12px;
+      background: linear-gradient(135deg, #ffffff 40%, #7dd3fc 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+
+    p.subtitle {
+      color: var(--text-muted);
+      font-size: 16px;
+      line-height: 1.6;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 32px;
+      max-width: 1200px;
+      width: 100%;
+    }
+
+    .card {
+      background: var(--card-bg);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      transition: all 0.25s ease;
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.4);
+    }
+
+    .card:hover {
+      border-color: rgba(56, 189, 248, 0.5);
+      transform: translateY(-4px);
+      box-shadow: 0 16px 40px var(--accent-glow);
+    }
+
+    .img-wrapper {
+      width: 100%;
+      aspect-ratio: 1 / 1;
+      border-radius: 16px;
+      overflow: hidden;
+      background: #020409;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border: 1px solid rgba(255, 255, 255, 0.05);
+      position: relative;
+    }
+
+    .img-wrapper img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    /* Circle Avatar Preview Toggle */
+    .avatar-preview .img-wrapper {
+      border-radius: 50% !important;
+    }
+
+    .card-info {
+      width: 100%;
+      margin-top: 20px;
+    }
+
+    .card-title {
+      font-size: 19px;
+      font-weight: 700;
+      margin-bottom: 6px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .card-tag {
+      font-size: 11px;
+      font-family: var(--mono);
+      background: #111e38;
+      color: #93c5fd;
+      padding: 3px 8px;
+      border-radius: 6px;
+      border: 1px solid #1e3a6e;
+    }
+
+    .card-desc {
+      font-size: 14px;
+      color: var(--text-muted);
+      line-height: 1.5;
+      margin-bottom: 16px;
+    }
+
+    .file-links {
+      display: flex;
+      gap: 10px;
+      width: 100%;
+    }
+
+    .btn {
+      flex: 1;
+      text-align: center;
+      padding: 9px 12px;
+      border-radius: 10px;
+      font-size: 13px;
+      font-weight: 600;
+      text-decoration: none;
+      transition: 0.2s;
+    }
+
+    .btn-primary {
+      background: #2563eb;
+      color: #fff;
+    }
+    .btn-primary:hover {
+      background: #1d4ed8;
+    }
+
+    .btn-secondary {
+      background: #111f38;
+      color: #93c5fd;
+      border: 1px solid #1e3a6e;
+    }
+    .btn-secondary:hover {
+      background: #172c52;
+      color: #ffffff;
+    }
+
+    .toolbar {
+      margin-bottom: 30px;
+      display: flex;
+      gap: 12px;
+    }
+
+    .toggle-btn {
+      background: #0f1c36;
+      border: 1px solid #1e3a6e;
+      color: #93c5fd;
+      padding: 8px 18px;
+      border-radius: 9999px;
+      font-family: var(--font);
+      font-size: 14px;
+      cursor: pointer;
+      transition: 0.2s;
+    }
+
+    .toggle-btn:hover, .toggle-btn.active {
+      background: #2563eb;
+      color: #ffffff;
+      border-color: #3b82f6;
+    }
+  </style>
+</head>
+<body>
+
+  <header>
+    <div class="badge">1:1 Dark Blue Brand Suite</div>
+    <h1>QSQ Identity System</h1>
+    <p class="subtitle">Designed for <strong>QUT Semantic QA</strong>. Combining semantic query nodes, neural vector flow, and a clean palindromic QSQ monogram in deep midnight navy.</p>
+  </header>
+
+  <div class="toolbar">
+    <button class="toggle-btn active" id="btnSquare" onclick="setView('square')">Square View (1:1)</button>
+    <button class="toggle-btn" id="btnCircle" onclick="setView('circle')">Telegram / Avatar View</button>
+  </div>
+
+  <div class="grid" id="cardGrid">
+
+    <!-- Card 1 -->
+    <div class="card">
+      <div class="img-wrapper">
+        <img src="qsq_logo_neural_monogram.svg" alt="QSQ Neural Monogram">
+      </div>
+      <div class="card-info">
+        <div class="card-title">
+          <span>Neural Monogram</span>
+          <span class="card-tag">SVG Vector</span>
+        </div>
+        <p class="card-desc">Connected Q-S-Q nodes symbolizing query input, semantic vector transformation, and qualified output.</p>
+        <div class="file-links">
+          <a class="btn btn-primary" href="qsq_logo_neural_monogram.svg" target="_blank">View SVG</a>
+          <a class="btn btn-secondary" href="qsq_logo_neural_monogram.png" download>1024px PNG</a>
+        </div>
+      </div>
+    </div>
+
+    <!-- Card 2 -->
+    <div class="card">
+      <div class="img-wrapper">
+        <img src="qsq_logo_squircle_badge.svg" alt="QSQ Squircle Badge">
+      </div>
+      <div class="card-info">
+        <div class="card-title">
+          <span>Squircle App Badge</span>
+          <span class="card-tag">App / Bot Icon</span>
+        </div>
+        <p class="card-desc">Beveled dark sapphire app icon with glowing metallic blue QSQ typography, ideal for the Telegram bot.</p>
+        <div class="file-links">
+          <a class="btn btn-primary" href="qsq_logo_squircle_badge.svg" target="_blank">View SVG</a>
+          <a class="btn btn-secondary" href="qsq_logo_squircle_badge.png" download>1024px PNG</a>
+        </div>
+      </div>
+    </div>
+
+    <!-- Card 3 -->
+    <div class="card">
+      <div class="img-wrapper">
+        <img src="qsq_logo_cyber_loop.svg" alt="QSQ Cyber Loop">
+      </div>
+      <div class="card-info">
+        <div class="card-title">
+          <span>Cyber Vector Loop</span>
+          <span class="card-tag">Minimal Tech</span>
+        </div>
+        <p class="card-desc">Concentric vector rings intertwining with a central semantic data ribbon and laser-cut micro-typography.</p>
+        <div class="file-links">
+          <a class="btn btn-primary" href="qsq_logo_cyber_loop.svg" target="_blank">View SVG</a>
+          <a class="btn btn-secondary" href="qsq_logo_cyber_loop.png" download>1024px PNG</a>
+        </div>
+      </div>
+    </div>
+
+    <!-- Card 4 -->
+    <div class="card">
+      <div class="img-wrapper">
+        <img src="qsq_ai_minimal_vector.jpg" alt="QSQ Minimal AI">
+      </div>
+      <div class="card-info">
+        <div class="card-title">
+          <span>Precision Vector Mark</span>
+          <span class="card-tag">Rendered</span>
+        </div>
+        <p class="card-desc">Clean geometric QSQ typography with semantic neural node points and glowing electric cyan gradient.</p>
+        <div class="file-links">
+          <a class="btn btn-primary" href="qsq_ai_minimal_vector.jpg" target="_blank">View High-Res</a>
+        </div>
+      </div>
+    </div>
+
+    <!-- Card 5 -->
+    <div class="card">
+      <div class="img-wrapper">
+        <img src="qsq_ai_glassmorphic.jpg" alt="QSQ Glassmorphic AI">
+      </div>
+      <div class="card-info">
+        <div class="card-title">
+          <span>Glassmorphic Tech Mark</span>
+          <span class="card-tag">3D Depth</span>
+        </div>
+        <p class="card-desc">Glassmorphic multi-layered depth with glowing concentric query rings and midnight obsidian backdrop.</p>
+        <div class="file-links">
+          <a class="btn btn-primary" href="qsq_ai_glassmorphic.jpg" target="_blank">View High-Res</a>
+        </div>
+      </div>
+    </div>
+
+    <!-- Card 6 -->
+    <div class="card">
+      <div class="img-wrapper">
+        <img src="qsq_ai_emblem.jpg" alt="QSQ Emblem AI">
+      </div>
+      <div class="card-info">
+        <div class="card-title">
+          <span>Intertwined Neural Emblem</span>
+          <span class="card-tag">Complex Matrix</span>
+        </div>
+        <p class="card-desc">Complex cybernetic network monogram connecting the query-answer loop into a unified squircle shield.</p>
+        <div class="file-links">
+          <a class="btn btn-primary" href="qsq_ai_emblem.jpg" target="_blank">View High-Res</a>
+        </div>
+      </div>
+    </div>
+
+  </div>
+
+  <script>
+    function setView(mode) {
+      const grid = document.getElementById('cardGrid');
+      const btnSquare = document.getElementById('btnSquare');
+      const btnCircle = document.getElementById('btnCircle');
+      if (mode === 'circle') {
+        grid.classList.add('avatar-preview');
+        btnCircle.classList.add('active');
+        btnSquare.classList.remove('active');
+      } else {
+        grid.classList.remove('avatar-preview');
+        btnSquare.classList.add('active');
+        btnCircle.classList.remove('active');
+      }
+    }
+  </script>
+
+</body>
+</html>
