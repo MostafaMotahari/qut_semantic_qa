@@ -12,6 +12,7 @@ and to the diba-embed / mizan-decider HTTP endpoints.
 """
 
 import asyncio
+import json
 import logging
 import time
 from typing import Any
@@ -471,9 +472,12 @@ async def generate_answer(
     and quotes of what students said, without privacy/anonymity restrictions.
     """
     url = settings.chat_url.rstrip("/")
-    if not url.endswith("/chat/completions"):
+    is_bedrock_converse = "/converse" in url
+    if not (url.endswith("/chat/completions") or is_bedrock_converse or url.endswith("/invoke")):
         if url.endswith("/v1"):
             url = f"{url}/chat/completions"
+        elif url.endswith("/openai"):
+            url = f"{url}/v1/chat/completions"
         else:
             url = f"{url}/v1/chat/completions"
 
@@ -537,15 +541,43 @@ async def generate_answer(
     )
 
     effective_model = model_name or settings.chat_model
-    payload = {
-        "model": effective_model,
-        "messages": [
-            {"role": "system", "content": effective_system_prompt},
-            {"role": "user", "content": user_prompt},
-        ],
-        "temperature": 0.7,
-        "max_tokens": 1500,
-    }
+    if is_bedrock_converse:
+        payload: dict[str, Any] = {
+            "system": [{"text": effective_system_prompt}],
+            "messages": [{"role": "user", "content": [{"text": user_prompt}]}],
+            "inferenceConfig": {"maxTokens": 1500, "temperature": 0.7},
+        }
+    else:
+        payload = {
+            "model": effective_model,
+            "messages": [
+                {"role": "system", "content": effective_system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            "temperature": 0.7,
+            "max_tokens": 1500,
+        }
+
+    def _extract_answer(data: dict[str, Any]) -> str | None:
+        # Standard OpenAI Chat Completions format
+        choices = data.get("choices", [])
+        if choices and isinstance(choices, list) and isinstance(choices[0], dict):
+            msg = choices[0].get("message")
+            if isinstance(msg, dict) and "content" in msg and msg["content"] is not None:
+                return str(msg["content"]).strip()
+        # AWS Bedrock Converse API format
+        if "output" in data and isinstance(data["output"], dict):
+            out_msg = data["output"].get("message")
+            if isinstance(out_msg, dict):
+                contents = out_msg.get("content", [])
+                if contents and isinstance(contents, list) and isinstance(contents[0], dict):
+                    if "text" in contents[0]:
+                        return str(contents[0]["text"]).strip()
+        # Anthropic direct API format
+        if "content" in data and isinstance(data["content"], list) and len(data["content"]) > 0:
+            if isinstance(data["content"][0], dict) and "text" in data["content"][0]:
+                return str(data["content"][0]["text"]).strip()
+        return None
 
     t0 = time.time()
     try:
@@ -558,9 +590,8 @@ async def generate_answer(
             elapsed = round((time.time() - t0) * 1000, 2)
             if resp.status == 200:
                 data = await resp.json()
-                choices = data.get("choices", [])
-                if choices and "message" in choices[0]:
-                    answer_text = choices[0]["message"].get("content", "").strip()
+                answer_text = _extract_answer(data)
+                if answer_text is not None:
                     return {
                         "success": True,
                         "answer": answer_text,
@@ -569,14 +600,70 @@ async def generate_answer(
                     }
                 return {
                     "success": False,
-                    "error": f"Invalid choices format: {data}",
+                    "error": f"Invalid response format: {data}",
                     "elapsed_ms": elapsed,
                 }
             else:
                 text = await resp.text()
+                logger.error("Chat model HTTP %d error from %s: %s", resp.status, url, text)
+
+                # Retry with max_completion_tokens if OpenAI/Bedrock rejected max_tokens (common on reasoning models)
+                if resp.status == 400 and not is_bedrock_converse and ("max_completion_tokens" in text or "max_tokens" in text):
+                    alt_payload = dict(payload)
+                    alt_payload.pop("max_tokens", None)
+                    alt_payload["max_completion_tokens"] = 1500
+                    if "temperature" in text:
+                        alt_payload.pop("temperature", None)
+                    logger.info("Retrying chat model with max_completion_tokens...")
+                    async with session.post(
+                        url,
+                        json=alt_payload,
+                        headers=headers,
+                        timeout=aiohttp.ClientTimeout(total=timeout_sec),
+                    ) as retry_resp:
+                        if retry_resp.status == 200:
+                            retry_data = await retry_resp.json()
+                            retry_answer = _extract_answer(retry_data)
+                            if retry_answer is not None:
+                                return {
+                                    "success": True,
+                                    "answer": retry_answer,
+                                    "model": retry_data.get("model", effective_model),
+                                    "elapsed_ms": round((time.time() - t0) * 1000, 2),
+                                }
+
+                err_detail = text
+                try:
+                    err_json = json.loads(text)
+                    if isinstance(err_json, dict):
+                        inner = err_json.get("error")
+                        if isinstance(inner, dict):
+                            err_msg = inner.get("message")
+                            err_code = inner.get("code")
+                            if err_msg:
+                                err_detail = f"{err_msg} (code: {err_code})" if err_code else err_msg
+                        elif "message" in err_json:
+                            err_detail = err_json["message"]
+                except Exception:
+                    pass
+
+                if "Operation not allowed" in text:
+                    region = "us-east-2"
+                    if "bedrock-runtime." in url:
+                        try:
+                            region = url.split("bedrock-runtime.")[1].split(".")[0]
+                        except Exception:
+                            pass
+                    err_detail = (
+                        f"AWS Bedrock 'Operation not allowed'. Please verify: "
+                        f"1) Model access is granted in AWS Bedrock Console under Model access (Region: {region}), "
+                        f"2) Model ID matches your access (e.g. 'openai.gpt-5.4' vs 'us.openai.gpt-5.4'), and "
+                        f"3) Your AWS account has Bedrock model invocation permissions."
+                    )
+
                 return {
                     "success": False,
-                    "error": f"HTTP {resp.status} from chat model: {text[:200]}",
+                    "error": f"HTTP {resp.status} from chat model: {err_detail}",
                     "elapsed_ms": elapsed,
                 }
     except Exception as exc:
