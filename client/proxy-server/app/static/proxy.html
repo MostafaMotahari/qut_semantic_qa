@@ -1,37 +1,36 @@
 <!DOCTYPE html>
-<html lang="fa" dir="rtl">
+<html lang="en" dir="ltr">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>مدیریت پروکسی هوش مصنوعی | LLM Proxy Manager</title>
+    <title>LLM Proxy Manager</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Vazirmatn:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
     <style>
         :root {
-            --bg-primary: #0f1117;
-            --bg-secondary: #1a1b23;
-            --bg-tertiary: #252630;
-            --bg-card: #161822;
-            --text-primary: #f4f4f5;
-            --text-secondary: #a1a1aa;
-            --text-muted: #71717a;
-            --accent: #6366f1;
-            --accent-hover: #4f46e5;
-            --accent-light: rgba(99, 102, 241, 0.15);
+            --bg-primary: #0b0d13;
+            --bg-secondary: #12151e;
+            --bg-tertiary: #1b1f2c;
+            --bg-card: #151824;
+            --text-primary: #f3f4f6;
+            --text-secondary: #9ca3af;
+            --text-muted: #6b7280;
+            --accent: #4f46e5;
+            --accent-hover: #4338ca;
+            --accent-light: rgba(79, 70, 229, 0.12);
             --success: #10b981;
-            --success-bg: rgba(16, 185, 129, 0.15);
+            --success-bg: rgba(16, 185, 129, 0.12);
             --warning: #f59e0b;
-            --warning-bg: rgba(245, 158, 11, 0.15);
+            --warning-bg: rgba(245, 158, 11, 0.12);
             --danger: #ef4444;
-            --danger-bg: rgba(239, 68, 68, 0.15);
-            --border: #2e303e;
-            --radius-sm: 6px;
-            --radius-md: 10px;
-            --radius-lg: 14px;
-            --shadow-sm: 0 2px 4px rgba(0,0,0,0.3);
-            --shadow-md: 0 4px 12px rgba(0,0,0,0.4);
-            --font-main: 'Vazirmatn', -apple-system, BlinkMacSystemFont, sans-serif;
+            --danger-bg: rgba(239, 68, 68, 0.12);
+            --border: #232738;
+            --border-light: #2e344a;
+            --radius-sm: 4px;
+            --radius-md: 8px;
+            --radius-lg: 12px;
+            --font-main: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
             --font-mono: 'JetBrains Mono', monospace;
         }
 
@@ -46,113 +45,98 @@
             color: var(--text-primary);
             font-family: var(--font-main);
             min-height: 100vh;
-            line-height: 1.6;
+            line-height: 1.5;
+            -webkit-font-smoothing: antialiased;
         }
 
-        /* ── Top Navigation Bar ────────────────────────────── */
+        /* ── Header ─────────────────────────────────────────── */
         header {
             background: var(--bg-secondary);
             border-bottom: 1px solid var(--border);
-            padding: 0.85rem 1.5rem;
-            position: sticky;
-            top: 0;
-            z-index: 100;
+            padding: 0.75rem 1.5rem;
             display: flex;
             align-items: center;
             justify-content: space-between;
+            position: sticky;
+            top: 0;
+            z-index: 50;
         }
 
-        .header-brand {
+        .brand {
+            display: flex;
+            align-items: baseline;
+            gap: 0.6rem;
+        }
+
+        .brand h1 {
+            font-size: 1.05rem;
+            font-weight: 600;
+            letter-spacing: -0.01em;
+            color: var(--text-primary);
+        }
+
+        .brand .subtitle {
+            font-size: 0.75rem;
+            color: var(--text-muted);
+            font-family: var(--font-mono);
+        }
+
+        .header-actions {
             display: flex;
             align-items: center;
             gap: 0.75rem;
         }
 
-        .header-brand .logo-icon {
-            background: linear-gradient(135deg, var(--accent), #a855f7);
-            color: white;
-            width: 38px;
-            height: 38px;
-            border-radius: var(--radius-sm);
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-weight: 700;
-            font-size: 1.15rem;
-        }
-
-        .header-brand h1 {
-            font-size: 1.15rem;
-            font-weight: 600;
-            color: var(--text-primary);
-        }
-
-        .header-brand .subtext {
-            font-size: 0.75rem;
-            color: var(--text-muted);
-            font-family: var(--font-mono);
-            direction: ltr;
-        }
-
-        .header-status {
-            display: flex;
-            align-items: center;
-            gap: 1rem;
-        }
-
-        .status-badge {
+        .status-indicator {
             display: inline-flex;
             align-items: center;
-            gap: 0.4rem;
-            padding: 0.35rem 0.75rem;
-            border-radius: 9999px;
-            font-size: 0.8rem;
-            font-weight: 500;
+            gap: 0.45rem;
+            padding: 0.25rem 0.65rem;
             background: var(--bg-tertiary);
             border: 1px solid var(--border);
+            border-radius: 9999px;
+            font-size: 0.75rem;
+            font-weight: 500;
+            color: var(--text-secondary);
         }
 
-        .status-dot {
-            width: 8px;
-            height: 8px;
+        .dot {
+            width: 7px;
+            height: 7px;
             border-radius: 50%;
-            background-color: var(--text-muted);
+            background: var(--text-muted);
         }
-
-        .status-dot.active {
-            background-color: var(--success);
-            box-shadow: 0 0 8px var(--success);
+        .dot.active {
+            background: var(--success);
+            box-shadow: 0 0 6px var(--success);
         }
-
-        .status-dot.inactive {
-            background-color: var(--danger);
+        .dot.inactive {
+            background: var(--danger);
         }
 
         /* ── Navigation Tabs ────────────────────────────────── */
-        .tabs-nav {
+        nav.tabs {
             background: var(--bg-secondary);
             border-bottom: 1px solid var(--border);
             display: flex;
             padding: 0 1.5rem;
-            gap: 0.5rem;
-            overflow-x: auto;
+            gap: 0.25rem;
         }
 
         .tab-btn {
             background: transparent;
             border: none;
             color: var(--text-secondary);
-            padding: 0.85rem 1.1rem;
+            padding: 0.75rem 0.9rem;
             font-family: var(--font-main);
-            font-size: 0.92rem;
+            font-size: 0.82rem;
             font-weight: 500;
             cursor: pointer;
             border-bottom: 2px solid transparent;
-            display: flex;
+            display: inline-flex;
             align-items: center;
-            gap: 0.5rem;
-            transition: all 0.2s ease;
-            white-space: nowrap;
+            gap: 0.45rem;
+            transition: color 0.15s, border-color 0.15s;
         }
 
         .tab-btn:hover {
@@ -160,119 +144,136 @@
         }
 
         .tab-btn.active {
-            color: var(--accent);
+            color: var(--text-primary);
             border-bottom-color: var(--accent);
         }
 
-        /* ── Main Container ─────────────────────────────────── */
+        .tab-btn svg {
+            stroke: currentColor;
+            opacity: 0.75;
+        }
+        .tab-btn.active svg {
+            stroke: var(--accent);
+            opacity: 1;
+        }
+
+        /* ── Main Layout ────────────────────────────────────── */
         main {
             max-width: 1400px;
             margin: 0 auto;
             padding: 1.5rem;
         }
 
-        .tab-content {
+        .tab-view {
             display: none;
         }
-
-        .tab-content.active {
+        .tab-view.active {
             display: block;
-            animation: fadeIn 0.2s ease-in-out;
         }
 
-        @keyframes fadeIn {
-            from { opacity: 0; transform: translateY(4px); }
-            to { opacity: 1; transform: translateY(0); }
-        }
-
-        /* ── Action Bar / Controls ──────────────────────────── */
-        .action-bar {
+        .toolbar {
             display: flex;
             justify-content: space-between;
             align-items: center;
-            flex-wrap: wrap;
+            margin-bottom: 1rem;
             gap: 1rem;
-            margin-bottom: 1.25rem;
+            flex-wrap: wrap;
         }
 
-        .action-bar h2 {
-            font-size: 1.25rem;
+        .toolbar-title h2 {
+            font-size: 1.1rem;
             font-weight: 600;
+            color: var(--text-primary);
+        }
+        .toolbar-title p {
+            font-size: 0.8rem;
+            color: var(--text-muted);
+            margin-top: 0.15rem;
         }
 
         .btn-group {
             display: flex;
             align-items: center;
-            gap: 0.6rem;
-            flex-wrap: wrap;
+            gap: 0.5rem;
         }
 
+        /* ── Buttons ────────────────────────────────────────── */
         .btn {
             display: inline-flex;
             align-items: center;
-            gap: 0.45rem;
-            padding: 0.5rem 1rem;
+            gap: 0.4rem;
+            padding: 0.45rem 0.8rem;
             border-radius: var(--radius-sm);
             font-family: var(--font-main);
-            font-size: 0.875rem;
+            font-size: 0.8rem;
             font-weight: 500;
             cursor: pointer;
             border: 1px solid transparent;
+            background: transparent;
+            color: var(--text-primary);
             transition: all 0.15s ease;
+            white-space: nowrap;
+        }
+
+        .btn svg {
+            width: 14px;
+            height: 14px;
+            flex-shrink: 0;
         }
 
         .btn-primary {
             background: var(--accent);
-            color: white;
+            color: #ffffff;
+            border-color: var(--accent);
         }
         .btn-primary:hover {
             background: var(--accent-hover);
         }
 
-        .btn-secondary {
+        .btn-outline {
             background: var(--bg-tertiary);
-            color: var(--text-primary);
             border-color: var(--border);
+            color: var(--text-secondary);
         }
-        .btn-secondary:hover {
-            background: #2e303d;
-            border-color: #404354;
+        .btn-outline:hover {
+            background: #252a3a;
+            color: var(--text-primary);
+            border-color: var(--border-light);
         }
 
         .btn-danger {
             background: var(--danger-bg);
+            border-color: rgba(239, 68, 68, 0.25);
             color: var(--danger);
-            border-color: rgba(239, 68, 68, 0.3);
         }
         .btn-danger:hover {
             background: var(--danger);
-            color: white;
+            color: #fff;
         }
 
         .btn-sm {
-            padding: 0.28rem 0.65rem;
-            font-size: 0.78rem;
+            padding: 0.28rem 0.55rem;
+            font-size: 0.75rem;
         }
 
         /* ── Tables ─────────────────────────────────────────── */
-        .table-wrapper {
+        .table-container {
             background: var(--bg-secondary);
             border: 1px solid var(--border);
             border-radius: var(--radius-md);
             overflow-x: auto;
-            box-shadow: var(--shadow-sm);
         }
 
         table {
             width: 100%;
             border-collapse: collapse;
-            text-align: right;
-            font-size: 0.875rem;
+            font-size: 0.81rem;
+            text-align: left;
         }
 
         th {
             background: var(--bg-tertiary);
-            padding: 0.75rem 1rem;
+            padding: 0.65rem 0.85rem;
             font-weight: 600;
             color: var(--text-secondary);
             border-bottom: 1px solid var(--border);
@@ -280,13 +281,13 @@
         }
 
         td {
-            padding: 0.8rem 1rem;
+            padding: 0.65rem 0.85rem;
             border-bottom: 1px solid var(--border);
             vertical-align: middle;
         }
 
         tbody tr:hover {
-            background: rgba(255, 255, 255, 0.02);
+            background: rgba(255, 255, 255, 0.015);
         }
 
         tbody tr:last-child td {
@@ -295,51 +296,45 @@
 
         .mono {
             font-family: var(--font-mono);
-            direction: ltr;
-            text-align: left;
-            display: inline-block;
         }
 
         /* ── Badges ─────────────────────────────────────────── */
         .badge {
             display: inline-flex;
             align-items: center;
-            gap: 0.3rem;
-            padding: 0.2rem 0.55rem;
-            border-radius: 9999px;
-            font-size: 0.75rem;
+            gap: 0.25rem;
+            padding: 0.15rem 0.45rem;
+            border-radius: 3px;
+            font-size: 0.72rem;
             font-weight: 500;
         }
 
         .badge-success {
             background: var(--success-bg);
             color: var(--success);
-            border: 1px solid rgba(16, 185, 129, 0.3);
+            border: 1px solid rgba(16, 185, 129, 0.25);
         }
-
         .badge-danger {
             background: var(--danger-bg);
             color: var(--danger);
-            border: 1px solid rgba(239, 68, 68, 0.3);
+            border: 1px solid rgba(239, 68, 68, 0.25);
         }
-
-        .badge-warning {
-            background: var(--warning-bg);
-            color: var(--warning);
-            border: 1px solid rgba(245, 158, 11, 0.3);
-        }
-
         .badge-purple {
             background: var(--accent-light);
-            color: var(--accent);
-            border: 1px solid rgba(99, 102, 241, 0.3);
+            color: #818cf8;
+            border: 1px solid rgba(79, 70, 229, 0.25);
+        }
+        .badge-gray {
+            background: var(--bg-tertiary);
+            color: var(--text-secondary);
+            border: 1px solid var(--border);
         }
 
         /* ── Metric Cards ───────────────────────────────────── */
-        .stats-grid {
+        .stats-row {
             display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-            gap: 1.25rem;
+            grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+            gap: 1rem;
             margin-bottom: 1.5rem;
         }
 
@@ -347,686 +342,686 @@
             background: var(--bg-secondary);
             border: 1px solid var(--border);
             border-radius: var(--radius-md);
-            padding: 1.25rem;
-            position: relative;
-            overflow: hidden;
+            padding: 1rem 1.15rem;
         }
-
-        .stat-card::before {
-            content: '';
-            position: absolute;
-            top: 0;
-            right: 0;
-            width: 4px;
-            height: 100%;
-            background: var(--accent);
-        }
-
-        .stat-card.success-card::before { background: var(--success); }
-        .stat-card.warning-card::before { background: var(--warning); }
-        .stat-card.purple-card::before { background: #a855f7; }
 
         .stat-label {
-            font-size: 0.85rem;
-            color: var(--text-secondary);
-            margin-bottom: 0.4rem;
+            font-size: 0.75rem;
+            color: var(--text-muted);
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            margin-bottom: 0.35rem;
+            font-weight: 500;
         }
 
         .stat-value {
-            font-size: 1.85rem;
+            font-size: 1.6rem;
             font-weight: 700;
             font-family: var(--font-mono);
             color: var(--text-primary);
         }
 
-        .stat-sub {
-            font-size: 0.75rem;
+        .stat-note {
+            font-size: 0.72rem;
             color: var(--text-muted);
-            margin-top: 0.35rem;
+            margin-top: 0.25rem;
         }
 
-        /* ── Filter Bar ─────────────────────────────────────── */
-        .filter-bar {
+        /* ── Filters ────────────────────────────────────────── */
+        .filter-panel {
             background: var(--bg-secondary);
             border: 1px solid var(--border);
             border-radius: var(--radius-md);
-            padding: 1rem;
+            padding: 0.75rem 1rem;
             display: flex;
             align-items: center;
-            gap: 0.75rem;
+            gap: 0.65rem;
             flex-wrap: wrap;
-            margin-bottom: 1.25rem;
+            margin-bottom: 1rem;
         }
 
-        .form-control {
+        .field {
+            display: flex;
+            flex-direction: column;
+            gap: 0.2rem;
+        }
+
+        .field label {
+            font-size: 0.7rem;
+            color: var(--text-muted);
+            text-transform: uppercase;
+            letter-spacing: 0.03em;
+        }
+
+        .input, select.input {
             background: var(--bg-tertiary);
             border: 1px solid var(--border);
             border-radius: var(--radius-sm);
             color: var(--text-primary);
             font-family: var(--font-main);
-            font-size: 0.85rem;
-            padding: 0.45rem 0.75rem;
+            font-size: 0.8rem;
+            padding: 0.38rem 0.6rem;
             outline: none;
-            transition: border-color 0.15s ease;
         }
-
-        .form-control:focus {
+        .input:focus {
             border-color: var(--accent);
         }
 
-        select.form-control {
-            cursor: pointer;
+        /* ── Switch Toggle ──────────────────────────────────── */
+        .toggle {
+            position: relative;
+            display: inline-block;
+            width: 32px;
+            height: 18px;
         }
+        .toggle input { opacity: 0; width: 0; height: 0; }
+        .toggle-track {
+            position: absolute;
+            cursor: pointer;
+            top: 0; left: 0; right: 0; bottom: 0;
+            background-color: #374151;
+            transition: 0.15s;
+            border-radius: 18px;
+        }
+        .toggle-track:before {
+            position: absolute;
+            content: "";
+            height: 12px;
+            width: 12px;
+            left: 3px;
+            bottom: 3px;
+            background-color: white;
+            transition: 0.15s;
+            border-radius: 50%;
+        }
+        input:checked + .toggle-track { background-color: var(--success); }
+        input:checked + .toggle-track:before { transform: translateX(14px); }
 
         /* ── Modal Dialog ───────────────────────────────────── */
         dialog {
             background: var(--bg-secondary);
             color: var(--text-primary);
-            border: 1px solid var(--border);
+            border: 1px solid var(--border-light);
             border-radius: var(--radius-lg);
-            padding: 1.5rem;
-            max-width: 580px;
+            padding: 1.25rem 1.5rem;
+            max-width: 540px;
             width: 90%;
-            box-shadow: var(--shadow-md);
             margin: auto;
             position: fixed;
             top: 50%;
             left: 50%;
             transform: translate(-50%, -50%);
+            box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.5), 0 8px 10px -6px rgba(0, 0, 0, 0.5);
         }
 
         dialog::backdrop {
             background: rgba(0, 0, 0, 0.7);
-            backdrop-filter: blur(3px);
         }
 
         .modal-header {
             display: flex;
             justify-content: space-between;
             align-items: center;
-            margin-bottom: 1.25rem;
-            padding-bottom: 0.75rem;
+            margin-bottom: 1rem;
+            padding-bottom: 0.65rem;
             border-bottom: 1px solid var(--border);
         }
-
         .modal-header h3 {
-            font-size: 1.15rem;
+            font-size: 1rem;
+            font-weight: 600;
         }
 
-        .close-btn {
+        .close-icon-btn {
             background: transparent;
             border: none;
             color: var(--text-muted);
-            font-size: 1.4rem;
             cursor: pointer;
-            line-height: 1;
+            padding: 0.2rem;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
         }
-        .close-btn:hover { color: var(--text-primary); }
+        .close-icon-btn:hover { color: var(--text-primary); }
 
-        .form-group {
-            margin-bottom: 1rem;
-        }
-
-        .form-group label {
-            display: block;
-            font-size: 0.82rem;
-            font-weight: 500;
-            color: var(--text-secondary);
-            margin-bottom: 0.35rem;
-        }
-
-        .form-group input,
-        .form-group textarea,
-        .form-group select {
-            width: 100%;
-        }
-
-        .form-row {
+        .form-grid {
             display: grid;
             grid-template-columns: 1fr 1fr;
-            gap: 1rem;
+            gap: 0.85rem;
+        }
+        .form-full {
+            grid-column: 1 / -1;
+        }
+
+        .form-group {
+            display: flex;
+            flex-direction: column;
+            gap: 0.3rem;
+            margin-bottom: 0.75rem;
+        }
+        .form-group label {
+            font-size: 0.75rem;
+            font-weight: 500;
+            color: var(--text-secondary);
+        }
+        .form-group input, .form-group select {
+            width: 100%;
         }
 
         .modal-footer {
             display: flex;
             justify-content: flex-end;
-            gap: 0.6rem;
-            margin-top: 1.5rem;
+            gap: 0.5rem;
+            margin-top: 1.25rem;
             padding-top: 0.75rem;
             border-top: 1px solid var(--border);
         }
 
-        /* ── Code / Pre Blocks ──────────────────────────────── */
-        pre.code-block {
-            background: #0d0e14;
+        /* ── Code Blocks ────────────────────────────────────── */
+        pre.code-view {
+            background: #08090d;
             border: 1px solid var(--border);
             border-radius: var(--radius-sm);
-            padding: 0.85rem;
+            padding: 0.75rem;
             font-family: var(--font-mono);
-            font-size: 0.8rem;
-            direction: ltr;
-            text-align: left;
+            font-size: 0.75rem;
+            color: #d1d5db;
             overflow-x: auto;
-            max-height: 350px;
-            color: #d4d4d8;
+            max-height: 320px;
             white-space: pre-wrap;
             word-break: break-all;
         }
 
-        /* ── Toast Notifications ────────────────────────────── */
+        /* ── Pagination ─────────────────────────────────────── */
+        .pager {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 0.65rem 0.85rem;
+            border-top: 1px solid var(--border);
+            font-size: 0.78rem;
+            color: var(--text-muted);
+        }
+
+        /* ── Toast ──────────────────────────────────────────── */
         #toast-container {
             position: fixed;
-            top: 20px;
-            left: 20px;
+            bottom: 20px;
+            right: 20px;
             z-index: 9999;
             display: flex;
             flex-direction: column;
-            gap: 0.5rem;
+            gap: 0.4rem;
         }
 
         .toast {
             background: var(--bg-tertiary);
             color: var(--text-primary);
             border: 1px solid var(--border);
-            border-right: 4px solid var(--accent);
-            padding: 0.75rem 1.1rem;
+            border-left: 3px solid var(--accent);
+            padding: 0.55rem 0.85rem;
             border-radius: var(--radius-sm);
-            box-shadow: var(--shadow-md);
-            font-size: 0.85rem;
+            font-size: 0.78rem;
             display: flex;
             align-items: center;
             gap: 0.5rem;
-            animation: slideIn 0.25s ease-out;
-            min-width: 260px;
+            box-shadow: 0 4px 6px -1px rgba(0,0,0,0.4);
+            animation: fadeIn 0.15s ease-out;
         }
+        .toast-success { border-left-color: var(--success); }
+        .toast-error { border-left-color: var(--danger); }
+        .toast-warning { border-left-color: var(--warning); }
 
-        .toast.toast-success { border-right-color: var(--success); }
-        .toast.toast-error { border-right-color: var(--danger); }
-        .toast.toast-warning { border-right-color: var(--warning); }
-
-        @keyframes slideIn {
-            from { transform: translateX(-100%); opacity: 0; }
-            to { transform: translateX(0); opacity: 1; }
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(4px); }
+            to { opacity: 1; transform: translateY(0); }
         }
-
-        /* ── Pagination ─────────────────────────────────────── */
-        .pagination {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            padding: 1rem;
-            border-top: 1px solid var(--border);
-            font-size: 0.85rem;
-            color: var(--text-secondary);
-        }
-
-        /* ── Drawer for Log Details ─────────────────────────── */
-        #log-detail-modal {
-            max-width: 750px;
-        }
-
-        .detail-grid {
-            display: grid;
-            grid-template-columns: repeat(2, 1fr);
-            gap: 0.75rem;
-            margin-bottom: 1rem;
-            font-size: 0.83rem;
-        }
-
-        .detail-item {
-            background: var(--bg-tertiary);
-            padding: 0.6rem 0.85rem;
-            border-radius: var(--radius-sm);
-            border: 1px solid var(--border);
-        }
-
-        .detail-item .label {
-            color: var(--text-muted);
-            margin-bottom: 0.2rem;
-        }
-
-        .detail-item .val {
-            font-weight: 500;
-        }
-
-        /* ── Toggle Switch ──────────────────────────────────── */
-        .switch {
-            position: relative;
-            display: inline-block;
-            width: 38px;
-            height: 22px;
-        }
-        .switch input { opacity: 0; width: 0; height: 0; }
-        .slider {
-            position: absolute;
-            cursor: pointer;
-            top: 0; left: 0; right: 0; bottom: 0;
-            background-color: #3f3f46;
-            transition: .2s;
-            border-radius: 34px;
-        }
-        .slider:before {
-            position: absolute;
-            content: "";
-            height: 16px;
-            width: 16px;
-            left: 3px;
-            bottom: 3px;
-            background-color: white;
-            transition: .2s;
-            border-radius: 50%;
-        }
-        input:checked + .slider { background-color: var(--success); }
-        input:checked + .slider:before { transform: translateX(16px); }
     </style>
 </head>
 <body>
 
     <!-- ── Header ───────────────────────────────────────────── -->
     <header>
-        <div class="header-brand">
-            <div class="logo-icon">⇄</div>
-            <div>
-                <h1>مدیریت پروکسی هوش مصنوعی</h1>
-                <div class="subtext">OpenAI-Compatible LLM Gateway & Failover Engine</div>
-            </div>
+        <div class="brand">
+            <h1>LLM Proxy</h1>
+            <span class="subtitle">OpenAI-Compatible Gateway</span>
         </div>
-        <div class="header-status">
-            <div class="status-badge">
-                <span class="status-dot" id="system-status-dot"></span>
-                <span id="system-status-text">بررسی وضعیت...</span>
+        <div class="header-actions">
+            <div class="status-indicator">
+                <span class="dot" id="system-dot"></span>
+                <span id="system-text">Checking status...</span>
             </div>
-            <button class="btn btn-secondary btn-sm" onclick="refreshCurrentTab()" title="بروزرسانی داده‌ها">
-                ↻ بازخوانی
+            <button class="btn btn-outline btn-sm" onclick="refreshCurrentTab()" title="Refresh">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M23 4v6h-6"/><path d="M1 20v-6h6"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
+                </svg>
+                Refresh
             </button>
         </div>
     </header>
 
-    <!-- ── Tabs Navigation ──────────────────────────────────── -->
-    <nav class="tabs-nav">
+    <!-- ── Navigation ───────────────────────────────────────── -->
+    <nav class="tabs">
         <button class="tab-btn active" onclick="switchTab('sections')">
-            <span>🔌</span> بخش‌های ارائه‌دهنده (Sections)
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+                <rect x="2" y="2" width="20" height="8" rx="2" ry="2"/>
+                <rect x="2" y="14" width="20" height="8" rx="2" ry="2"/>
+                <line x1="6" y1="6" x2="6.01" y2="6"/>
+                <line x1="6" y1="6" x2="6.01" y2="6"/>
+            </svg>
+            Providers
         </button>
         <button class="tab-btn" onclick="switchTab('logs')">
-            <span>📜</span> لاگ‌ها و درخواست‌ها (Logs)
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+                <polyline points="14 2 14 8 20 8"/>
+                <line x1="16" y1="13" x2="8" y2="13"/>
+                <line x1="16" y1="17" x2="8" y2="17"/>
+            </svg>
+            Logs
         </button>
         <button class="tab-btn" onclick="switchTab('stats')">
-            <span>📊</span> آمار و کارایی (Analytics)
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+                <line x1="18" y1="20" x2="18" y2="10"/>
+                <line x1="12" y1="20" x2="12" y2="4"/>
+                <line x1="6" y1="20" x2="6" y2="14"/>
+            </svg>
+            Analytics
         </button>
         <button class="tab-btn" onclick="switchTab('test')">
-            <span>🧪</span> تست سریع (Playground)
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M10 2v7.31"/><path d="M14 9.3V1.99"/><path d="M8.5 2h7"/><path d="M14 9.3a6.5 6.5 0 1 1-4 0"/>
+            </svg>
+            Playground
         </button>
     </nav>
 
-    <!-- ── Main Content Area ────────────────────────────────── -->
+    <!-- ── Main ─────────────────────────────────────────────── -->
     <main>
 
-        <!-- ── TAB 1: Sections ──────────────────────────────── -->
-        <section id="tab-sections" class="tab-content active">
-            <div class="action-bar">
-                <div>
-                    <h2>پیکربندی ارائه‌دهنده‌ها (Provider Sections)</h2>
-                    <p style="font-size: 0.83rem; color: var(--text-secondary); margin-top: 0.2rem;">
-                        درخواست‌هایی با مدل <code class="mono">general</code> به صورت چرخشی (Round-Robin) بین بخش‌های فعال توزیع می‌شوند و در صورت خطا به ارائه‌دهنده بعدی منتقل می‌شوند.
-                    </p>
+        <!-- ── TAB: Sections ────────────────────────────────── -->
+        <div id="tab-sections" class="tab-view active">
+            <div class="toolbar">
+                <div class="toolbar-title">
+                    <h2>Provider Sections</h2>
+                    <p>Configure upstream endpoints. Requests with model <code>general</code> rotate round-robin across active providers.</p>
                 </div>
                 <div class="btn-group">
                     <button class="btn btn-primary" onclick="openAddSectionModal()">
-                        <span>+</span> افزودن بخش جدید
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
+                        </svg>
+                        Add Provider
                     </button>
                 </div>
             </div>
 
-            <div class="table-wrapper">
+            <div class="table-container">
                 <table>
                     <thead>
                         <tr>
-                            <th style="width: 50px;">وضعیت</th>
-                            <th>نام بخش (Name)</th>
-                            <th>مدل هدف (Model)</th>
-                            <th>آدرس ارائه‌دهنده (Base URL)</th>
-                            <th>کلید دسترسی (API Key)</th>
-                            <th>اولویت</th>
-                            <th>بازآزمایی</th>
-                            <th>مهلت (ثانیه)</th>
-                            <th style="width: 130px;">عملیات</th>
+                            <th style="width: 45px;">Active</th>
+                            <th>Name</th>
+                            <th>Target Model</th>
+                            <th>Base URL</th>
+                            <th>API Key</th>
+                            <th>Priority</th>
+                            <th>Retries</th>
+                            <th>Timeout</th>
+                            <th style="width: 120px;">Actions</th>
                         </tr>
                     </thead>
                     <tbody id="sections-tbody">
                         <tr>
-                            <td colspan="9" style="text-align: center; padding: 2.5rem; color: var(--text-muted);">
-                                در حال بارگذاری ارائه‌دهنده‌ها...
+                            <td colspan="9" style="text-align: center; padding: 2rem; color: var(--text-muted);">
+                                Loading providers...
                             </td>
                         </tr>
                     </tbody>
                 </table>
             </div>
-        </section>
+        </div>
 
-        <!-- ── TAB 2: Logs ──────────────────────────────────── -->
-        <section id="tab-logs" class="tab-content">
-            <div class="action-bar">
-                <h2>تاریخچه درخواست‌ها و لاگ‌ها (Call Audit Logs)</h2>
+        <!-- ── TAB: Logs ────────────────────────────────────── -->
+        <div id="tab-logs" class="tab-view">
+            <div class="toolbar">
+                <div class="toolbar-title">
+                    <h2>Request Logs</h2>
+                    <p>Detailed trace of forwarded requests, provider attempts, and responses.</p>
+                </div>
                 <div class="btn-group">
                     <button class="btn btn-danger btn-sm" onclick="clearLogsPrompt()">
-                        🗑 پاکسازی لاگ‌های قدیمی
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <polyline points="3 6 5 6 21 6"/>
+                            <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+                        </svg>
+                        Clear Old Logs
                     </button>
-                    <button class="btn btn-secondary btn-sm" onclick="loadLogs(1)">
-                        ↻ بروزرسانی
+                    <button class="btn btn-outline btn-sm" onclick="loadLogs(1)">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M23 4v6h-6"/><path d="M1 20v-6h6"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
+                        </svg>
+                        Refresh
                     </button>
                 </div>
             </div>
 
-            <!-- Filters -->
-            <div class="filter-bar">
-                <div>
-                    <label style="font-size: 0.78rem; color: var(--text-muted); display: block;">وضعیت پاسخ:</label>
-                    <select id="log-filter-status" class="form-control" onchange="loadLogs(1)">
-                        <option value="">همه وضعیت‌ها</option>
-                        <option value="true">فقط موفق (Success)</option>
-                        <option value="false">فقط خطا (Failed)</option>
+            <div class="filter-panel">
+                <div class="field">
+                    <label>Status</label>
+                    <select id="log-filter-status" class="input" onchange="loadLogs(1)">
+                        <option value="">All</option>
+                        <option value="true">Success</option>
+                        <option value="false">Failed</option>
                     </select>
                 </div>
-                <div>
-                    <label style="font-size: 0.78rem; color: var(--text-muted); display: block;">ارائه‌دهنده:</label>
-                    <select id="log-filter-section" class="form-control" onchange="loadLogs(1)">
-                        <option value="">همه ارائه‌دهنده‌ها</option>
+                <div class="field">
+                    <label>Provider</label>
+                    <select id="log-filter-section" class="input" onchange="loadLogs(1)">
+                        <option value="">All Providers</option>
                     </select>
                 </div>
-                <div>
-                    <label style="font-size: 0.78rem; color: var(--text-muted); display: block;">اندپوینت:</label>
-                    <select id="log-filter-endpoint" class="form-control" onchange="loadLogs(1)">
-                        <option value="">همه اندپوینت‌ها</option>
+                <div class="field">
+                    <label>Endpoint</label>
+                    <select id="log-filter-endpoint" class="input" onchange="loadLogs(1)">
+                        <option value="">All Endpoints</option>
                         <option value="/v1/chat/completions">/v1/chat/completions</option>
                         <option value="/v1/completions">/v1/completions</option>
                         <option value="/v1/embeddings">/v1/embeddings</option>
                     </select>
                 </div>
-                <div>
-                    <label style="font-size: 0.78rem; color: var(--text-muted); display: block;">جستجوی مدل:</label>
-                    <input type="text" id="log-filter-model" class="form-control mono" placeholder="مثلاً: gpt-4o" onkeydown="if(event.key==='Enter')loadLogs(1)">
+                <div class="field">
+                    <label>Model Query</label>
+                    <input type="text" id="log-filter-model" class="input mono" placeholder="e.g. gpt-4o" onkeydown="if(event.key==='Enter')loadLogs(1)">
                 </div>
                 <div style="align-self: flex-end;">
-                    <button class="btn btn-secondary btn-sm" onclick="loadLogs(1)">اعمال فیلتر</button>
+                    <button class="btn btn-outline btn-sm" onclick="loadLogs(1)">Apply</button>
                 </div>
             </div>
 
-            <div class="table-wrapper">
+            <div class="table-container">
                 <table>
                     <thead>
                         <tr>
-                            <th>زمان ثبت</th>
-                            <th>شناسه درخواست (Request ID)</th>
-                            <th>اندپوینت</th>
-                            <th>مدل (درخواستی ➔ مقصد)</th>
-                            <th>بخش ارائه‌دهنده</th>
-                            <th>کد HTTP</th>
-                            <th>تاخیر (ms)</th>
-                            <th>توکن‌ها</th>
-                            <th>وضعیت</th>
-                            <th>جزئیات</th>
+                            <th>Time</th>
+                            <th>Request ID</th>
+                            <th>Endpoint</th>
+                            <th>Model (Req &rarr; Resolved)</th>
+                            <th>Provider</th>
+                            <th>HTTP</th>
+                            <th>Latency</th>
+                            <th>Tokens</th>
+                            <th>Status</th>
+                            <th>Details</th>
                         </tr>
                     </thead>
                     <tbody id="logs-tbody">
                         <tr>
-                            <td colspan="10" style="text-align: center; padding: 2.5rem; color: var(--text-muted);">
-                                در حال بارگذاری لاگ‌ها...
+                            <td colspan="10" style="text-align: center; padding: 2rem; color: var(--text-muted);">
+                                Loading logs...
                             </td>
                         </tr>
                     </tbody>
                 </table>
-                <div class="pagination">
-                    <span id="pagination-info">صفحه ۱ از ۱ (مجموع: ۰)</span>
+                <div class="pager">
+                    <span id="pager-info">Page 1 of 1 (0 total)</span>
                     <div class="btn-group">
-                        <button id="btn-prev-page" class="btn btn-secondary btn-sm" onclick="changePage(-1)" disabled>قبلی</button>
-                        <button id="btn-next-page" class="btn btn-secondary btn-sm" onclick="changePage(1)" disabled>بعدی</button>
+                        <button id="btn-prev-page" class="btn btn-outline btn-sm" onclick="changePage(-1)" disabled>Prev</button>
+                        <button id="btn-next-page" class="btn btn-outline btn-sm" onclick="changePage(1)" disabled>Next</button>
                     </div>
                 </div>
             </div>
-        </section>
+        </div>
 
-        <!-- ── TAB 3: Stats ─────────────────────────────────── -->
-        <section id="tab-stats" class="tab-content">
-            <div class="action-bar">
-                <h2>آمار تجمیعی و کارایی سیستم (System Analytics)</h2>
-                <button class="btn btn-secondary btn-sm" onclick="loadStats()">↻ بروزرسانی</button>
+        <!-- ── TAB: Stats ───────────────────────────────────── -->
+        <div id="tab-stats" class="tab-view">
+            <div class="toolbar">
+                <div class="toolbar-title">
+                    <h2>Analytics & Performance</h2>
+                    <p>Aggregate request counts, latency, and success rates across all providers.</p>
+                </div>
+                <button class="btn btn-outline btn-sm" onclick="loadStats()">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <path d="M23 4v6h-6"/><path d="M1 20v-6h6"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
+                    </svg>
+                    Refresh
+                </button>
             </div>
 
-            <div class="stats-grid">
+            <div class="stats-row">
                 <div class="stat-card">
-                    <div class="stat-label">کل درخواست‌های هدایت شده</div>
+                    <div class="stat-label">Total Requests</div>
                     <div class="stat-value" id="stat-total-requests">0</div>
-                    <div class="stat-sub">از زمان راه‌اندازی سرویس</div>
+                    <div class="stat-note">Lifetime proxy calls</div>
                 </div>
-                <div class="stat-card success-card">
-                    <div class="stat-label">نرخ موفقیت (Success Rate)</div>
+                <div class="stat-card">
+                    <div class="stat-label">Success Rate</div>
                     <div class="stat-value" id="stat-success-rate">0%</div>
-                    <div class="stat-sub"><span id="stat-success-count">0</span> درخواست با پاسخ سالم</div>
+                    <div class="stat-note"><span id="stat-success-count">0</span> successful</div>
                 </div>
-                <div class="stat-card warning-card">
-                    <div class="stat-label">میانگین زمان پاسخ‌دهی (Latency)</div>
-                    <div class="stat-value" id="stat-avg-latency">0 <span style="font-size: 1rem;">ms</span></div>
-                    <div class="stat-sub">میانگین زمان سپری‌شده در سمت بالا‌دست</div>
+                <div class="stat-card">
+                    <div class="stat-label">Average Latency</div>
+                    <div class="stat-value"><span id="stat-avg-latency">0</span> <span style="font-size:0.9rem; font-weight:normal; color:var(--text-muted)">ms</span></div>
+                    <div class="stat-note">Upstream round-trip</div>
                 </div>
-                <div class="stat-card purple-card">
-                    <div class="stat-label">مجموع توکن‌های پردازش‌شده</div>
+                <div class="stat-card">
+                    <div class="stat-label">Total Tokens</div>
                     <div class="stat-value" id="stat-total-tokens">0</div>
-                    <div class="stat-sub">ورودی: <span id="stat-prompt-tokens">0</span> | خروجی: <span id="stat-comp-tokens">0</span></div>
+                    <div class="stat-note">Prompt: <span id="stat-prompt-tokens">0</span> | Comp: <span id="stat-comp-tokens">0</span></div>
                 </div>
             </div>
 
-            <div class="action-bar" style="margin-top: 2rem;">
-                <h3 style="font-size: 1.05rem;">تفکیک عملکرد بر اساس ارائه‌دهنده‌ها</h3>
+            <div class="toolbar-title" style="margin-top: 1.5rem; margin-bottom: 0.75rem;">
+                <h3 style="font-size: 0.95rem; font-weight: 600;">Per-Provider Breakdown</h3>
             </div>
-            <div class="table-wrapper">
+            <div class="table-container">
                 <table>
                     <thead>
                         <tr>
-                            <th>نام بخش ارائه‌دهنده</th>
-                            <th>کل درخواست‌ها</th>
-                            <th>موفق</th>
-                            <th>ناموفق</th>
-                            <th>نرخ موفقیت</th>
-                            <th>میانگین تاخیر (ms)</th>
-                            <th>توکن‌های ورودی</th>
-                            <th>توکن‌های خروجی</th>
+                            <th>Provider Section</th>
+                            <th>Total Calls</th>
+                            <th>Success</th>
+                            <th>Failure</th>
+                            <th>Success Rate</th>
+                            <th>Avg Latency</th>
+                            <th>Prompt Tokens</th>
+                            <th>Comp Tokens</th>
                         </tr>
                     </thead>
                     <tbody id="section-stats-tbody">
                         <tr>
                             <td colspan="8" style="text-align: center; padding: 2rem; color: var(--text-muted);">
-                                در حال محاسبه آمار...
+                                No data available.
                             </td>
                         </tr>
                     </tbody>
                 </table>
             </div>
-        </section>
+        </div>
 
-        <!-- ── TAB 4: Test Playground ───────────────────────── -->
-        <section id="tab-test" class="tab-content">
-            <div class="action-bar">
-                <div>
-                    <h2>آزمایشگاه درخواست سریع (API Playground)</h2>
-                    <p style="font-size: 0.83rem; color: var(--text-secondary); margin-top: 0.2rem;">
-                        یک درخواست OpenAI-compatible ارسال کنید و رفتار پروکسی، هدایت، و پاسخ دریافتی را به صورت زنده مشاهده نمایید.
-                    </p>
+        <!-- ── TAB: Playground ──────────────────────────────── -->
+        <div id="tab-test" class="tab-view">
+            <div class="toolbar">
+                <div class="toolbar-title">
+                    <h2>API Playground</h2>
+                    <p>Send test requests through the proxy to inspect routing, failover, and headers.</p>
                 </div>
             </div>
 
-            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem;">
-                <!-- Request Config -->
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem;">
+                <!-- Request -->
                 <div style="background: var(--bg-secondary); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 1.25rem;">
-                    <h3 style="font-size: 1rem; margin-bottom: 1rem;">تنظیمات درخواست</h3>
-                    
                     <div class="form-group">
-                        <label>اندپوینت:</label>
-                        <select id="test-endpoint" class="form-control mono">
+                        <label>Endpoint</label>
+                        <select id="test-endpoint" class="input mono">
                             <option value="/v1/chat/completions">POST /v1/chat/completions</option>
                             <option value="/v1/embeddings">POST /v1/embeddings</option>
                         </select>
                     </div>
 
                     <div class="form-group">
-                        <label>نام مدل درخواستی:</label>
-                        <input type="text" id="test-model" class="form-control mono" value="general" placeholder="general یا نام مدل خاص">
-                        <span style="font-size: 0.75rem; color: var(--text-muted);">اگر <code class="mono">general</code> باشد، بین ارائه‌دهنده‌ها می‌چرخد.</span>
+                        <label>Requested Model</label>
+                        <input type="text" id="test-model" class="input mono" value="general" placeholder="general or specific model name">
+                        <span style="font-size: 0.72rem; color: var(--text-muted);">Use 'general' to rotate across active providers.</span>
                     </div>
 
                     <div class="form-group">
-                        <label>بدنه درخواست (JSON):</label>
-                        <textarea id="test-body" class="form-control mono" rows="9">{
+                        <label>Request Body (JSON)</label>
+                        <textarea id="test-body" class="input mono" rows="8" style="width: 100%;">{
   "messages": [
-    {"role": "user", "content": "سلام، لطفا یک پاسخ کوتاه بفرست."}
+    {"role": "user", "content": "Hello, provide a brief test response."}
   ],
   "temperature": 0.7,
-  "max_tokens": 100
+  "max_tokens": 60
 }</textarea>
                     </div>
 
                     <button class="btn btn-primary" id="btn-send-test" onclick="sendTestRequest()" style="width: 100%; justify-content: center;">
-                        <span>🚀</span> ارسال درخواست به پروکسی
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/>
+                        </svg>
+                        Send Request
                     </button>
                 </div>
 
-                <!-- Response Panel -->
+                <!-- Response -->
                 <div style="background: var(--bg-secondary); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 1.25rem; display: flex; flex-direction: column;">
-                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem;">
-                        <h3 style="font-size: 1rem;">پاسخ پروکسی</h3>
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.75rem;">
+                        <span style="font-size: 0.8rem; font-weight: 600; color: var(--text-secondary);">Response</span>
                         <div id="test-meta-badge" style="display: none;" class="badge badge-purple mono">
-                            Latency: <span id="test-meta-latency">0</span>ms
+                            <span id="test-meta-latency">0</span> ms
                         </div>
                     </div>
 
-                    <div id="test-meta-info" style="font-size: 0.8rem; color: var(--text-secondary); margin-bottom: 0.75rem; display: none;">
-                        ارائه‌دهنده پاسخ‌دهنده: <strong id="test-meta-provider" class="mono" style="color: var(--accent);"></strong> | 
-                        مدل اعمال شده: <strong id="test-meta-model" class="mono" style="color: var(--text-primary);"></strong>
+                    <div id="test-meta-info" style="font-size: 0.75rem; color: var(--text-muted); margin-bottom: 0.5rem; display: none;">
+                        Routed to: <strong id="test-meta-provider" class="mono" style="color: var(--text-primary);"></strong> &bull; 
+                        Model: <strong id="test-meta-model" class="mono" style="color: var(--text-primary);"></strong>
                     </div>
 
-                    <pre id="test-response-pre" class="code-block" style="flex: 1; min-height: 250px;">// پاسخ اینجا نمایش داده خواهد شد...</pre>
+                    <pre id="test-response-pre" class="code-view" style="flex: 1; min-height: 230px;">// Response will appear here...</pre>
                 </div>
             </div>
-        </section>
+        </div>
 
     </main>
 
-    <!-- ── MODAL: Add / Edit Section ────────────────────────── -->
+    <!-- ── MODAL: Section Form ──────────────────────────────── -->
     <dialog id="section-modal">
         <div class="modal-header">
-            <h3 id="modal-section-title">افزودن بخش ارائه‌دهنده جدید</h3>
-            <button class="close-btn" onclick="closeSectionModal()">&times;</button>
+            <h3 id="modal-section-title">Add Provider Section</h3>
+            <button class="close-icon-btn" onclick="closeSectionModal()">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+                    <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+                </svg>
+            </button>
         </div>
         <form id="section-form" onsubmit="handleSectionSubmit(event)">
             <input type="hidden" id="section-form-id">
-            
-            <div class="form-row">
-                <div class="form-group">
-                    <label>نام بخش (شناسه یکتا):</label>
-                    <input type="text" id="sec-name" class="form-control mono" required placeholder="openai-gpt4o">
-                </div>
-                <div class="form-group">
-                    <label>مدل (Model ID):</label>
-                    <input type="text" id="sec-model" class="form-control mono" required placeholder="gpt-4o یا ibnsina-3b">
-                </div>
-            </div>
 
-            <div class="form-group">
-                <label>آدرس پایه ارائه‌دهنده (Base URL):</label>
-                <input type="text" id="sec-base-url" class="form-control mono" required placeholder="https://api.openai.com یا http://ibnsina-chat:8080">
-            </div>
-
-            <div class="form-group">
-                <label>کلید دسترسی (API Key):</label>
-                <input type="password" id="sec-api-key" class="form-control mono" placeholder="sk-... (در صورت عدم نیاز none وارد کنید)">
-            </div>
-
-            <div class="form-row">
+            <div class="form-grid">
                 <div class="form-group">
-                    <label>اولویت (کمتر = زودتر انتخاب می‌شود):</label>
-                    <input type="number" id="sec-priority" class="form-control mono" value="0">
+                    <label>Section Name (Unique ID)</label>
+                    <input type="text" id="sec-name" class="input mono" required placeholder="openai-primary">
                 </div>
                 <div class="form-group">
-                    <label>حداکثر دفعات تلاش مجدد:</label>
-                    <input type="number" id="sec-max-retries" class="form-control mono" value="3" min="0">
+                    <label>Target Model</label>
+                    <input type="text" id="sec-model" class="input mono" required placeholder="gpt-4o">
                 </div>
-            </div>
 
-            <div class="form-row">
-                <div class="form-group">
-                    <label>مهلت زمانی پاسخ (ثانیه):</label>
-                    <input type="number" id="sec-timeout" class="form-control mono" value="60" min="1">
+                <div class="form-group form-full">
+                    <label>Base URL</label>
+                    <input type="text" id="sec-base-url" class="input mono" required placeholder="https://api.openai.com or http://ibnsina-chat:8080">
                 </div>
-                <div class="form-group" style="display: flex; align-items: center; gap: 0.75rem; margin-top: 1.5rem;">
-                    <label class="switch">
+
+                <div class="form-group form-full">
+                    <label>API Key</label>
+                    <input type="password" id="sec-api-key" class="input mono" placeholder="sk-... (or 'none' for local models)">
+                </div>
+
+                <div class="form-group">
+                    <label>Priority (lower = first)</label>
+                    <input type="number" id="sec-priority" class="input mono" value="0">
+                </div>
+                <div class="form-group">
+                    <label>Max Retries</label>
+                    <input type="number" id="sec-max-retries" class="input mono" value="3" min="0">
+                </div>
+
+                <div class="form-group">
+                    <label>Timeout (seconds)</label>
+                    <input type="number" id="sec-timeout" class="input mono" value="60" min="1">
+                </div>
+                <div class="form-group" style="flex-direction: row; align-items: center; gap: 0.6rem; margin-top: 1.25rem;">
+                    <label class="toggle">
                         <input type="checkbox" id="sec-is-active" checked>
-                        <span class="slider"></span>
+                        <span class="toggle-track"></span>
                     </label>
-                    <span style="font-size: 0.85rem;">فعال برای مسیریابی</span>
+                    <span style="font-size: 0.8rem; color: var(--text-secondary);">Active for routing</span>
                 </div>
             </div>
 
             <div class="modal-footer">
-                <button type="button" class="btn btn-secondary" onclick="closeSectionModal()">انصراف</button>
-                <button type="submit" class="btn btn-primary" id="btn-save-section">ذخیره ارائه‌دهنده</button>
+                <button type="button" class="btn btn-outline" onclick="closeSectionModal()">Cancel</button>
+                <button type="submit" class="btn btn-primary" id="btn-save-section">Save Provider</button>
             </div>
         </form>
     </dialog>
 
     <!-- ── MODAL: Log Detail ────────────────────────────────── -->
-    <dialog id="log-detail-modal">
+    <dialog id="log-detail-modal" style="max-width: 700px;">
         <div class="modal-header">
-            <h3>جزئیات کامل درخواست و پاسخ</h3>
-            <button class="close-btn" onclick="document.getElementById('log-detail-modal').close()">&times;</button>
+            <h3>Request Trace Details</h3>
+            <button class="close-icon-btn" onclick="document.getElementById('log-detail-modal').close()">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+                    <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+                </svg>
+            </button>
         </div>
-        <div class="detail-grid" id="log-detail-meta">
-            <!-- Populated via JS -->
+        <div id="log-detail-meta" style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem; margin-bottom: 0.85rem; font-size: 0.78rem;">
+            <!-- Injected via JS -->
         </div>
-        <div style="margin-bottom: 0.8rem;">
-            <label style="font-size: 0.8rem; color: var(--text-muted); font-weight: 600;">بدنه درخواست ارسالی (Request Body):</label>
-            <pre class="code-block" id="log-detail-request"></pre>
+        <div style="margin-bottom: 0.75rem;">
+            <label style="font-size: 0.75rem; color: var(--text-muted); font-weight: 600; display: block; margin-bottom: 0.25rem;">Request Body</label>
+            <pre class="code-view" id="log-detail-request"></pre>
         </div>
         <div>
-            <label style="font-size: 0.8rem; color: var(--text-muted); font-weight: 600;">پاسخ دریافتی (Response Body):</label>
-            <pre class="code-block" id="log-detail-response"></pre>
+            <label style="font-size: 0.75rem; color: var(--text-muted); font-weight: 600; display: block; margin-bottom: 0.25rem;">Response Body</label>
+            <pre class="code-view" id="log-detail-response"></pre>
         </div>
         <div class="modal-footer">
-            <button type="button" class="btn btn-secondary" onclick="document.getElementById('log-detail-modal').close()">بستن</button>
+            <button type="button" class="btn btn-outline" onclick="document.getElementById('log-detail-modal').close()">Close</button>
         </div>
     </dialog>
 
-    <!-- ── Toast Notifications ──────────────────────────────── -->
+    <!-- ── Toast Container ──────────────────────────────────── -->
     <div id="toast-container"></div>
 
-    <!-- ── Scripts ──────────────────────────────────────────── -->
+    <!-- ── JavaScript ───────────────────────────────────────── -->
     <script>
-        // Determine dynamic API prefix (handles both direct port access and /proxy/ behind nginx)
         const BASE_PREFIX = window.location.pathname.startsWith('/proxy') ? '/proxy' : '';
         let currentTab = 'sections';
         let currentPage = 1;
         let totalPages = 1;
         let cachedSections = [];
 
-        // ── Toast Utility ─────────────────────────────────────────
+        // ── Toast ─────────────────────────────────────────────────
         function showToast(message, type = 'info') {
             const container = document.getElementById('toast-container');
             const toast = document.createElement('div');
             toast.className = `toast toast-${type}`;
-            const icons = { success: '✓', error: '✕', warning: '⚠', info: 'ℹ' };
-            toast.innerHTML = `<span>${icons[type] || 'ℹ'}</span><span>${message}</span>`;
+            toast.textContent = message;
             container.appendChild(toast);
             setTimeout(() => {
                 toast.style.opacity = '0';
-                toast.style.transform = 'translateX(-20px)';
-                toast.style.transition = 'all 0.3s ease';
-                setTimeout(() => toast.remove(), 300);
-            }, 3500);
+                toast.style.transition = 'opacity 0.2s';
+                setTimeout(() => toast.remove(), 250);
+            }, 3000);
         }
 
-        // ── Navigation Tabs ───────────────────────────────────────
+        // ── Navigation ───────────────────────────────────────────
         function switchTab(tabId) {
             currentTab = tabId;
-            document.querySelectorAll('.tab-btn').forEach(btn => btn.classList.remove('active'));
-            document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
+            document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+            document.querySelectorAll('.tab-view').forEach(v => v.classList.remove('active'));
 
             event.currentTarget.classList.add('active');
             document.getElementById(`tab-${tabId}`).classList.add('active');
@@ -1043,27 +1038,27 @@
             if (currentTab === 'stats') loadStats();
         }
 
-        // ── Health Check ──────────────────────────────────────────
+        // ── Health ───────────────────────────────────────────────
         async function checkSystemHealth() {
-            const dot = document.getElementById('system-status-dot');
-            const text = document.getElementById('system-status-text');
+            const dot = document.getElementById('system-dot');
+            const text = document.getElementById('system-text');
             try {
                 const res = await fetch(`${BASE_PREFIX}/api/health`);
                 const data = await res.json();
                 if (data.status === 'healthy') {
-                    dot.className = 'status-dot active';
-                    text.textContent = `پروکسی آماده است (${data.active_sections} ارائه‌دهنده فعال)`;
+                    dot.className = 'dot active';
+                    text.textContent = `Online (${data.active_sections} active)`;
                 } else {
-                    dot.className = 'status-dot inactive';
-                    text.textContent = 'خطا در اتصال به پایگاه‌داده';
+                    dot.className = 'dot inactive';
+                    text.textContent = 'Database error';
                 }
-            } catch (err) {
-                dot.className = 'status-dot inactive';
-                text.textContent = 'عدم ارتباط با سرور';
+            } catch (_) {
+                dot.className = 'dot inactive';
+                text.textContent = 'Offline';
             }
         }
 
-        // ── Sections Management ───────────────────────────────────
+        // ── Sections ─────────────────────────────────────────────
         async function loadSections() {
             const tbody = document.getElementById('sections-tbody');
             try {
@@ -1073,8 +1068,8 @@
                 populateFilterSectionsDropdown(sections);
 
                 if (!sections.length) {
-                    tbody.innerHTML = `<tr><td colspan="9" style="text-align:center; padding: 2.5rem; color: var(--text-muted);">
-                        هیچ ارائه‌دهنده‌ای تعریف نشده است. لطفاً روی دکمه «افزودن بخش جدید» کلیک کنید.
+                    tbody.innerHTML = `<tr><td colspan="9" style="text-align:center; padding: 2rem; color: var(--text-muted);">
+                        No provider sections configured. Click "Add Provider" to get started.
                     </td></tr>`;
                     return;
                 }
@@ -1082,39 +1077,39 @@
                 tbody.innerHTML = sections.map(s => `
                     <tr>
                         <td>
-                            <label class="switch">
+                            <label class="toggle">
                                 <input type="checkbox" ${s.is_active ? 'checked' : ''} onchange="toggleSection(${s.id})">
-                                <span class="slider"></span>
+                                <span class="toggle-track"></span>
                             </label>
                         </td>
-                        <td><strong style="color: var(--text-primary);">${escapeHtml(s.name)}</strong></td>
+                        <td><strong>${escapeHtml(s.name)}</strong></td>
                         <td><span class="badge badge-purple mono">${escapeHtml(s.model)}</span></td>
-                        <td><span class="mono" style="color: var(--text-secondary);">${escapeHtml(s.base_url)}</span></td>
+                        <td><span class="mono" style="color:var(--text-secondary);">${escapeHtml(s.base_url)}</span></td>
                         <td>
-                            <span class="mono" style="font-size: 0.8rem; color: var(--text-muted);">
-                                ${s.api_key && s.api_key !== 'none' ? '••••' + escapeHtml(s.api_key.slice(-4)) : '<em style="color:#71717a">بدون کلید</em>'}
+                            <span class="mono" style="font-size:0.75rem; color:var(--text-muted);">
+                                ${s.api_key && s.api_key !== 'none' ? '••••' + escapeHtml(s.api_key.slice(-4)) : 'None'}
                             </span>
                         </td>
-                        <td><span class="badge mono" style="background:var(--bg-tertiary);">${s.priority}</span></td>
+                        <td><span class="badge badge-gray mono">${s.priority}</span></td>
                         <td><span class="mono">${s.max_retries}</span></td>
                         <td><span class="mono">${s.timeout_seconds}s</span></td>
                         <td>
                             <div class="btn-group">
-                                <button class="btn btn-secondary btn-sm" onclick="editSection(${s.id})">ویرایش</button>
-                                <button class="btn btn-danger btn-sm" onclick="deleteSection(${s.id})">حذف</button>
+                                <button class="btn btn-outline btn-sm" onclick="editSection(${s.id})">Edit</button>
+                                <button class="btn btn-danger btn-sm" onclick="deleteSection(${s.id})">Delete</button>
                             </div>
                         </td>
                     </tr>
                 `).join('');
             } catch (err) {
-                tbody.innerHTML = `<tr><td colspan="9" style="text-align:center; color:var(--danger); padding:2rem;">خطا در دریافت لیست بخش‌ها: ${err.message}</td></tr>`;
+                tbody.innerHTML = `<tr><td colspan="9" style="text-align:center; color:var(--danger); padding:2rem;">Failed to load providers: ${err.message}</td></tr>`;
             }
         }
 
         function populateFilterSectionsDropdown(sections) {
             const select = document.getElementById('log-filter-section');
             const currentVal = select.value;
-            select.innerHTML = '<option value="">همه ارائه‌دهنده‌ها</option>' + 
+            select.innerHTML = '<option value="">All Providers</option>' + 
                 sections.map(s => `<option value="${s.id}">${escapeHtml(s.name)} (${escapeHtml(s.model)})</option>`).join('');
             select.value = currentVal;
         }
@@ -1123,20 +1118,20 @@
             try {
                 const res = await fetch(`${BASE_PREFIX}/api/sections/${id}/toggle`, { method: 'PATCH' });
                 if (res.ok) {
-                    showToast('وضعیت ارائه‌دهنده با موفقیت تغییر کرد', 'success');
+                    showToast('Provider status updated', 'success');
                     checkSystemHealth();
                 } else {
-                    showToast('خطا در تغییر وضعیت ارائه‌دهنده', 'error');
+                    showToast('Failed to toggle status', 'error');
                     loadSections();
                 }
             } catch (err) {
-                showToast(`خطای شبکه: ${err.message}`, 'error');
+                showToast(`Error: ${err.message}`, 'error');
                 loadSections();
             }
         }
 
         function openAddSectionModal() {
-            document.getElementById('modal-section-title').textContent = 'افزودن بخش ارائه‌دهنده جدید';
+            document.getElementById('modal-section-title').textContent = 'Add Provider Section';
             document.getElementById('section-form-id').value = '';
             document.getElementById('section-form').reset();
             document.getElementById('sec-priority').value = '0';
@@ -1153,7 +1148,7 @@
         function editSection(id) {
             const s = cachedSections.find(x => x.id === id);
             if (!s) return;
-            document.getElementById('modal-section-title').textContent = `ویرایش ارائه‌دهنده: ${s.name}`;
+            document.getElementById('modal-section-title').textContent = `Edit Provider: ${s.name}`;
             document.getElementById('section-form-id').value = s.id;
             document.getElementById('sec-name').value = s.name;
             document.getElementById('sec-model').value = s.model;
@@ -1191,37 +1186,37 @@
                 });
                 const data = await res.json();
                 if (res.ok) {
-                    showToast(id ? 'ارائه‌دهنده با موفقیت بروزرسانی شد' : 'ارائه‌دهنده جدید ایجاد شد', 'success');
+                    showToast(id ? 'Provider updated successfully' : 'Provider created successfully', 'success');
                     closeSectionModal();
                     loadSections();
                     checkSystemHealth();
                 } else {
-                    showToast(data.detail || 'خطا در ثبت ارائه‌دهنده', 'error');
+                    showToast(data.detail || 'Failed to save provider', 'error');
                 }
             } catch (err) {
-                showToast(`خطای ارتباط با سرور: ${err.message}`, 'error');
+                showToast(`Network error: ${err.message}`, 'error');
             }
         }
 
         async function deleteSection(id) {
             const s = cachedSections.find(x => x.id === id);
-            if (!confirm(`آیا از حذف ارائه‌دهنده «${s ? s.name : id}» اطمینان دارید؟`)) return;
+            if (!confirm(`Delete provider "${s ? s.name : id}"?`)) return;
 
             try {
                 const res = await fetch(`${BASE_PREFIX}/api/sections/${id}`, { method: 'DELETE' });
                 if (res.ok) {
-                    showToast('ارائه‌دهنده حذف شد', 'success');
+                    showToast('Provider deleted', 'success');
                     loadSections();
                     checkSystemHealth();
                 } else {
-                    showToast('خطا در حذف ارائه‌دهنده', 'error');
+                    showToast('Failed to delete provider', 'error');
                 }
             } catch (err) {
-                showToast(`خطا: ${err.message}`, 'error');
+                showToast(`Error: ${err.message}`, 'error');
             }
         }
 
-        // ── Logs Management ───────────────────────────────────────
+        // ── Logs ─────────────────────────────────────────────────
         async function loadLogs(page = 1) {
             currentPage = page;
             const tbody = document.getElementById('logs-tbody');
@@ -1241,55 +1236,56 @@
                 const data = await res.json();
                 totalPages = Math.max(1, Math.ceil(data.total / data.page_size));
 
-                document.getElementById('pagination-info').textContent = 
-                    `صفحه ${data.page} از ${totalPages} (مجموع لاگ‌ها: ${data.total})`;
+                document.getElementById('pager-info').textContent = 
+                    `Page ${data.page} of ${totalPages} (${data.total} total logs)`;
                 document.getElementById('btn-prev-page').disabled = data.page <= 1;
                 document.getElementById('btn-next-page').disabled = data.page >= totalPages;
 
                 if (!data.items.length) {
-                    tbody.innerHTML = `<tr><td colspan="10" style="text-align:center; padding: 2.5rem; color: var(--text-muted);">
-                        هیچ لاگی با فیلترهای جاری یافت نشد.
+                    tbody.innerHTML = `<tr><td colspan="10" style="text-align:center; padding: 2rem; color: var(--text-muted);">
+                        No logs match current filters.
                     </td></tr>`;
                     return;
                 }
 
                 tbody.innerHTML = data.items.map(log => {
                     const statusBadge = log.is_success
-                        ? `<span class="badge badge-success">موفق (${log.status_code || 200})</span>`
-                        : `<span class="badge badge-danger">خطا (${log.status_code || 'Err'})</span>`;
-                    
-                    const timeStr = new Date(log.created_at).toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+                        ? `<span class="badge badge-success">200 OK</span>`
+                        : `<span class="badge badge-danger">${log.status_code || 'Err'}</span>`;
+
+                    const dateObj = new Date(log.created_at);
+                    const timeStr = dateObj.toLocaleTimeString('en-US', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
                     const tokens = (log.tokens_prompt || 0) + (log.tokens_completion || 0);
 
                     return `
                         <tr>
-                            <td><span class="mono" style="font-size:0.75rem;">${timeStr}</span></td>
+                            <td><span class="mono" style="font-size:0.75rem; color:var(--text-muted);">${timeStr}</span></td>
                             <td>
                                 <span class="mono" style="font-size:0.75rem; color:var(--text-muted);" title="${log.request_id}">
-                                    ${log.request_id ? log.request_id.slice(0, 8) + '...' : '-'}
+                                    ${log.request_id ? log.request_id.slice(0, 8) : '-'}
                                 </span>
                             </td>
-                            <td><span class="mono" style="font-size:0.75rem; color:var(--accent);">${escapeHtml(log.endpoint)}</span></td>
+                            <td><span class="mono" style="font-size:0.75rem;">${escapeHtml(log.endpoint)}</span></td>
                             <td>
                                 <span class="mono" style="font-size:0.75rem;">
-                                    ${escapeHtml(log.request_model || 'auto')} ➔ <strong>${escapeHtml(log.resolved_model || '-')}</strong>
+                                    ${escapeHtml(log.request_model || 'auto')} &rarr; <strong>${escapeHtml(log.resolved_model || '-')}</strong>
                                 </span>
                             </td>
-                            <td><strong>${escapeHtml(log.section_name || 'نامشخص')}</strong></td>
+                            <td><strong>${escapeHtml(log.section_name || 'N/A')}</strong></td>
                             <td><span class="mono">${log.status_code || '-'}</span></td>
                             <td><span class="mono">${log.latency_ms !== null ? log.latency_ms + 'ms' : '-'}</span></td>
                             <td><span class="mono">${tokens > 0 ? tokens : '-'}</span></td>
                             <td>${statusBadge}</td>
                             <td>
-                                <button class="btn btn-secondary btn-sm" onclick='viewLogDetail(${JSON.stringify(log).replace(/'/g, "&apos;")})'>
-                                    مشاهده
+                                <button class="btn btn-outline btn-sm" onclick='viewLogDetail(${JSON.stringify(log).replace(/'/g, "&apos;")})'>
+                                    View
                                 </button>
                             </td>
                         </tr>
                     `;
                 }).join('');
             } catch (err) {
-                tbody.innerHTML = `<tr><td colspan="10" style="text-align:center; color:var(--danger); padding:2rem;">خطا در دریافت لاگ‌ها: ${err.message}</td></tr>`;
+                tbody.innerHTML = `<tr><td colspan="10" style="text-align:center; color:var(--danger); padding:2rem;">Failed to load logs: ${err.message}</td></tr>`;
             }
         }
 
@@ -1300,41 +1296,41 @@
         function viewLogDetail(log) {
             const metaContainer = document.getElementById('log-detail-meta');
             metaContainer.innerHTML = `
-                <div class="detail-item"><div class="label">شناسه یکتای درخواست:</div><div class="val mono">${log.request_id}</div></div>
-                <div class="detail-item"><div class="label">اندپوینت فراخوانی‌شده:</div><div class="val mono">${log.endpoint}</div></div>
-                <div class="detail-item"><div class="label">بخش انتخاب‌شده:</div><div class="val">${log.section_name || '-'} (مدل: ${log.resolved_model || '-'})</div></div>
-                <div class="detail-item"><div class="label">زمان پاسخ / وضعیت:</div><div class="val mono">${log.latency_ms || 0}ms | کد ${log.status_code || '-'}</div></div>
-                <div class="detail-item"><div class="label">توکن ورودی / خروجی:</div><div class="val mono">${log.tokens_prompt || 0} / ${log.tokens_completion || 0}</div></div>
-                <div class="detail-item"><div class="label">زمان ثبت در سیستم:</div><div class="val mono">${log.created_at}</div></div>
+                <div style="background:var(--bg-tertiary); padding:0.5rem; border-radius:4px;"><span style="color:var(--text-muted)">Request ID:</span> <span class="mono">${log.request_id}</span></div>
+                <div style="background:var(--bg-tertiary); padding:0.5rem; border-radius:4px;"><span style="color:var(--text-muted)">Endpoint:</span> <span class="mono">${log.endpoint}</span></div>
+                <div style="background:var(--bg-tertiary); padding:0.5rem; border-radius:4px;"><span style="color:var(--text-muted)">Provider:</span> ${escapeHtml(log.section_name || '-')} (${escapeHtml(log.resolved_model || '-')})</div>
+                <div style="background:var(--bg-tertiary); padding:0.5rem; border-radius:4px;"><span style="color:var(--text-muted)">Latency / Status:</span> <span class="mono">${log.latency_ms || 0}ms &bull; HTTP ${log.status_code || '-'}</span></div>
+                <div style="background:var(--bg-tertiary); padding:0.5rem; border-radius:4px;"><span style="color:var(--text-muted)">Tokens:</span> <span class="mono">${log.tokens_prompt || 0} in / ${log.tokens_completion || 0} out</span></div>
+                <div style="background:var(--bg-tertiary); padding:0.5rem; border-radius:4px;"><span style="color:var(--text-muted)">Timestamp:</span> <span class="mono">${log.created_at}</span></div>
             `;
 
             document.getElementById('log-detail-request').textContent = 
-                log.request_body ? JSON.stringify(log.request_body, null, 2) : '// بدنه درخواست خالی یا ثبت نشده است';
+                log.request_body ? JSON.stringify(log.request_body, null, 2) : '// Empty request body';
             document.getElementById('log-detail-response').textContent = 
-                log.response_body ? JSON.stringify(log.response_body, null, 2) : (log.error_message || '// بدون پاسخ');
+                log.response_body ? JSON.stringify(log.response_body, null, 2) : (log.error_message || '// No response payload');
 
             document.getElementById('log-detail-modal').showModal();
         }
 
         async function clearLogsPrompt() {
-            const days = prompt('حذف لاگ‌های قدیمی‌تر از چند روز؟', '30');
+            const days = prompt('Delete logs older than how many days?', '30');
             if (!days || isNaN(days)) return;
 
             try {
                 const res = await fetch(`${BASE_PREFIX}/api/logs?days=${days}`, { method: 'DELETE' });
                 const data = await res.json();
                 if (res.ok) {
-                    showToast(`${data.deleted_rows} ردیف لاگ قدیمی پاکسازی شد`, 'success');
+                    showToast(`${data.deleted_rows} logs deleted`, 'success');
                     loadLogs(1);
                 } else {
-                    showToast('خطا در پاکسازی لاگ‌ها', 'error');
+                    showToast('Failed to clear logs', 'error');
                 }
             } catch (err) {
-                showToast(`خطا: ${err.message}`, 'error');
+                showToast(`Error: ${err.message}`, 'error');
             }
         }
 
-        // ── Analytics & Stats ─────────────────────────────────────
+        // ── Stats ────────────────────────────────────────────────
         async function loadStats() {
             try {
                 const res = await fetch(`${BASE_PREFIX}/api/stats`);
@@ -1343,8 +1339,8 @@
                 document.getElementById('stat-total-requests').textContent = Number(data.total_requests).toLocaleString();
                 document.getElementById('stat-success-rate').textContent = `${data.success_rate}%`;
                 document.getElementById('stat-success-count').textContent = Number(data.success_count).toLocaleString();
-                document.getElementById('stat-avg-latency').innerHTML = `${data.avg_latency_ms || 0} <span style="font-size:1rem;">ms</span>`;
-                
+                document.getElementById('stat-avg-latency').textContent = data.avg_latency_ms || 0;
+
                 const totalTokens = (data.total_prompt_tokens || 0) + (data.total_completion_tokens || 0);
                 document.getElementById('stat-total-tokens').textContent = Number(totalTokens).toLocaleString();
                 document.getElementById('stat-prompt-tokens').textContent = Number(data.total_prompt_tokens || 0).toLocaleString();
@@ -1352,13 +1348,13 @@
 
                 const tbody = document.getElementById('section-stats-tbody');
                 if (!data.per_section.length) {
-                    tbody.innerHTML = `<tr><td colspan="8" style="text-align:center; padding:2rem; color:var(--text-muted);">هنوز داده‌ای ثبت نشده است.</td></tr>`;
+                    tbody.innerHTML = `<tr><td colspan="8" style="text-align:center; padding:2rem; color:var(--text-muted);">No recorded metrics yet.</td></tr>`;
                     return;
                 }
 
                 tbody.innerHTML = data.per_section.map(s => `
                     <tr>
-                        <td><strong>${escapeHtml(s.section_name || 'نامشخص')}</strong></td>
+                        <td><strong>${escapeHtml(s.section_name || 'Unknown')}</strong></td>
                         <td><span class="mono">${s.total_requests}</span></td>
                         <td><span class="badge badge-success mono">${s.success_count}</span></td>
                         <td><span class="badge badge-danger mono">${s.failure_count}</span></td>
@@ -1369,11 +1365,11 @@
                     </tr>
                 `).join('');
             } catch (err) {
-                showToast(`خطا در بارگذاری آمار: ${err.message}`, 'error');
+                showToast(`Failed to load analytics: ${err.message}`, 'error');
             }
         }
 
-        // ── Test Playground ───────────────────────────────────────
+        // ── Playground ───────────────────────────────────────────
         async function sendTestRequest() {
             const btn = document.getElementById('btn-send-test');
             const pre = document.getElementById('test-response-pre');
@@ -1391,15 +1387,15 @@
             try {
                 payload = JSON.parse(bodyRaw);
             } catch (e) {
-                alert('فرمت بدنه درخواست باید JSON معتبر باشد.');
+                alert('Request body must be valid JSON.');
                 return;
             }
 
             payload.model = model;
 
             btn.disabled = true;
-            btn.innerHTML = 'در حال ارسال به پروکسی...';
-            pre.textContent = '// در انتظار پاسخ پروکسی...';
+            btn.textContent = 'Sending...';
+            pre.textContent = '// Awaiting response...';
             metaBadge.style.display = 'none';
             metaInfo.style.display = 'none';
 
@@ -1420,8 +1416,7 @@
 
                 pre.textContent = formattedJson;
 
-                // Extract custom headers set by proxy
-                const provider = res.headers.get('X-Proxy-Provider') || 'نامشخص';
+                const provider = res.headers.get('X-Proxy-Provider') || 'Unknown';
                 const resolvedModel = res.headers.get('X-Proxy-Model') || model;
 
                 metaLatency.textContent = latency;
@@ -1432,20 +1427,25 @@
                 metaInfo.style.display = 'block';
 
                 if (res.ok) {
-                    showToast(`درخواست با موفقیت توسط «${provider}» پاسخ داده شد`, 'success');
+                    showToast(`Success via ${provider}`, 'success');
                 } else {
-                    showToast(`پروکسی با وضعیت ${res.status} پاسخ داد`, 'warning');
+                    showToast(`Proxy returned HTTP ${res.status}`, 'warning');
                 }
             } catch (err) {
-                pre.textContent = `// خطای ارتباط: ${err.message}`;
-                showToast(`خطای ارتباط با پروکسی: ${err.message}`, 'error');
+                pre.textContent = `// Error: ${err.message}`;
+                showToast(`Network error: ${err.message}`, 'error');
             } finally {
                 btn.disabled = false;
-                btn.innerHTML = '<span>🚀</span> ارسال درخواست به پروکسی';
+                btn.innerHTML = `
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/>
+                    </svg>
+                    Send Request
+                `;
             }
         }
 
-        // ── Helper ────────────────────────────────────────────────
+        // ── Helper ───────────────────────────────────────────────
         function escapeHtml(text) {
             if (!text) return '';
             const div = document.createElement('div');
@@ -1453,7 +1453,7 @@
             return div.innerHTML;
         }
 
-        // Initialize on page load
+        // Initialize
         document.addEventListener('DOMContentLoaded', () => {
             checkSystemHealth();
             loadSections();
