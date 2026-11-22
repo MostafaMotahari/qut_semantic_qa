@@ -5,9 +5,9 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from tortoise import Tortoise
 
-from app.database import engine
-from app.models import Base
+from app.database import TORTOISE_ORM
 from app.router_admin import router as admin_router
 from app.router_proxy import router as proxy_router
 
@@ -20,23 +20,23 @@ logger = logging.getLogger("llm_proxy")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Initialize database tables on application startup."""
-    logger.info("Initializing LLM Proxy database tables...")
+    """Initialize Tortoise ORM connection and database tables on startup."""
+    logger.info("Initializing Tortoise ORM and database tables...")
     try:
-        async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
-        logger.info("Database tables initialized successfully.")
+        await Tortoise.init(config=TORTOISE_ORM)
+        await Tortoise.generate_schemas()
+        logger.info("Tortoise ORM connected and schemas verified.")
     except Exception as e:
-        logger.error(f"Error initializing database tables: {e}", exc_info=True)
+        logger.error(f"Error initializing Tortoise ORM: {e}", exc_info=True)
     yield
-    logger.info("Closing LLM Proxy database engine...")
-    await engine.dispose()
-    logger.info("Database engine closed.")
+    logger.info("Closing Tortoise ORM database connections...")
+    await Tortoise.close_connections()
+    logger.info("Tortoise ORM connections closed.")
 
 
 app = FastAPI(
     title="LLM Proxy Server",
-    description="OpenAI-compatible LLM proxy with provider section rotation, fixed retry, and PostgreSQL audit logging.",
+    description="OpenAI-compatible LLM proxy with provider section rotation, fixed retry, and PostgreSQL audit logging via Tortoise ORM.",
     version="1.0.0",
     lifespan=lifespan,
 )

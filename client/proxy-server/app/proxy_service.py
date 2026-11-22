@@ -9,8 +9,6 @@ from typing import Any, AsyncGenerator
 from fastapi import HTTPException
 from fastapi.responses import Response, StreamingResponse
 import httpx
-from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.models import ProviderSection, ProxyLog
@@ -42,7 +40,6 @@ def build_upstream_url(base_url: str, endpoint: str) -> str:
     base = base_url.rstrip("/")
     ep = "/" + endpoint.lstrip("/")
 
-    # If base already ends with /v1 and endpoint begins with /v1/
     if base.endswith("/v1") and ep.startswith("/v1/"):
         return f"{base}{ep[3:]}"
     return f"{base}{ep}"
@@ -61,7 +58,6 @@ def extract_usage_tokens(data: Any) -> tuple[int | None, int | None]:
 
 
 async def save_proxy_log(
-    db: AsyncSession,
     request_id: uuid.UUID,
     section: ProviderSection | None,
     endpoint: str,
@@ -76,9 +72,8 @@ async def save_proxy_log(
     tokens_prompt: int | None = None,
     tokens_completion: int | None = None,
 ) -> None:
-    """Persist a proxy attempt log entry to the database."""
+    """Persist a proxy attempt log entry to the PostgreSQL database via Tortoise ORM."""
     try:
-        # Sanitize payloads for JSONB storage
         sanitized_req = request_body if isinstance(request_body, (dict, list)) else None
         sanitized_resp = (
             response_body
@@ -86,7 +81,7 @@ async def save_proxy_log(
             else ({"raw": str(response_body)[:2000]} if response_body is not None else None)
         )
 
-        log_entry = ProxyLog(
+        await ProxyLog.create(
             request_id=request_id,
             section_id=section.id if section else None,
             section_name=section.name if section else None,
@@ -102,16 +97,11 @@ async def save_proxy_log(
             tokens_prompt=tokens_prompt,
             tokens_completion=tokens_completion,
         )
-        db.add(log_entry)
-        await db.commit()
     except Exception as e:
-        logger.error(f"Failed to persist proxy log: {e}", exc_info=True)
-        await db.rollback()
+        logger.error(f"Failed to persist proxy log via Tortoise: {e}", exc_info=True)
 
 
-async def resolve_candidate_sections(
-    db: AsyncSession, requested_model: str | None
-) -> list[ProviderSection]:
+async def resolve_candidate_sections(requested_model: str | None) -> list[ProviderSection]:
     """Resolve candidate provider sections based on requested model and rotation policy.
 
     Rules:
@@ -127,13 +117,7 @@ async def resolve_candidate_sections(
     )
 
     if is_general:
-        stmt = (
-            select(ProviderSection)
-            .where(ProviderSection.is_active.is_(True))
-            .order_by(ProviderSection.priority.asc(), ProviderSection.id.asc())
-        )
-        result = await db.execute(stmt)
-        sections = list(result.scalars().all())
+        sections = await ProviderSection.filter(is_active=True).order_by("priority", "id")
 
         if not sections:
             raise HTTPException(
@@ -141,24 +125,16 @@ async def resolve_candidate_sections(
                 detail="No active provider sections configured in LLM proxy",
             )
 
-        # Rotate using round-robin offset
         total = len(sections)
         offset = await rr_state.get_and_increment(total)
-        rotated = [sections[(offset + i) % total] for i in range(total)]
-        return rotated
+        return [sections[(offset + i) % total] for i in range(total)]
 
     else:
         # Strictly specified model
-        stmt = (
-            select(ProviderSection)
-            .where(
-                ProviderSection.is_active.is_(True),
-                func.lower(ProviderSection.model) == requested_model.strip().lower(),
-            )
-            .order_by(ProviderSection.priority.asc(), ProviderSection.id.asc())
-        )
-        result = await db.execute(stmt)
-        sections = list(result.scalars().all())
+        sections = await ProviderSection.filter(
+            is_active=True,
+            model__iexact=requested_model.strip(),
+        ).order_by("priority", "id")
 
         if not sections:
             raise HTTPException(
@@ -177,7 +153,6 @@ async def resolve_candidate_sections(
 async def forward_streaming_response(
     client: httpx.AsyncClient,
     response: httpx.Response,
-    db: AsyncSession,
     request_id: uuid.UUID,
     section: ProviderSection,
     endpoint: str,
@@ -195,7 +170,6 @@ async def forward_streaming_response(
 
         try:
             async for chunk in response.aiter_bytes():
-                # Attempt to extract token counts from SSE chunk
                 try:
                     text_chunk = chunk.decode("utf-8", errors="ignore")
                     for line in text_chunk.splitlines():
@@ -208,7 +182,6 @@ async def forward_streaming_response(
                                 total_prompt_tokens = prompt_t
                             if comp_t is not None:
                                 total_comp_tokens = comp_t
-                            # Store first few chunks for sample logging
                             if len(collected_chunks) < 10:
                                 collected_chunks.append(data_str)
                 except Exception:
@@ -221,14 +194,12 @@ async def forward_streaming_response(
             await client.aclose()
             latency = int((time.monotonic() - start_time) * 1000)
 
-            # Persist stream log
             summary = {
                 "streaming": True,
                 "sample_chunks": collected_chunks[:5],
                 "total_chunks_sampled": len(collected_chunks),
             }
             await save_proxy_log(
-                db=db,
                 request_id=request_id,
                 section=section,
                 endpoint=endpoint,
@@ -262,15 +233,13 @@ async def forward_streaming_response(
 async def handle_proxy_request(
     endpoint: str,
     body: dict[str, Any],
-    db: AsyncSession,
 ) -> Response:
-    """Core proxy dispatch with round-robin provider rotation, retries, and database logging."""
+    """Core proxy dispatch with round-robin provider rotation, retries, and Tortoise logging."""
     request_id = uuid.uuid4()
     requested_model: str | None = body.get("model")
     is_stream: bool = bool(body.get("stream", False))
 
-    # Resolve candidate sections (handles rotation & 404 for missing strict models)
-    candidates = await resolve_candidate_sections(db, requested_model)
+    candidates = await resolve_candidate_sections(requested_model)
 
     last_error_detail: str = "Unknown proxy error"
     last_status_code: int = 502
@@ -280,11 +249,9 @@ async def handle_proxy_request(
         target_url = build_upstream_url(section.base_url, endpoint)
         resolved_model = section.model
 
-        # Build forward payload with actual section model substituted
         forward_body = copy.deepcopy(body)
         forward_body["model"] = resolved_model
 
-        # Build headers
         headers = {
             "Content-Type": "application/json",
             "Accept": "application/json" if not is_stream else "text/event-stream",
@@ -299,16 +266,13 @@ async def handle_proxy_request(
 
         try:
             if is_stream:
-                # Initiate streaming request
                 req = client.build_request("POST", target_url, json=forward_body, headers=headers)
                 upstream_resp = await client.send(req, stream=True)
 
                 if upstream_resp.status_code < 400:
-                    # Successful stream start: return streaming response
                     return await forward_streaming_response(
                         client=client,
                         response=upstream_resp,
-                        db=db,
                         request_id=request_id,
                         section=section,
                         endpoint=endpoint,
@@ -318,7 +282,6 @@ async def handle_proxy_request(
                         start_time=start_time,
                     )
                 else:
-                    # Upstream stream initiation returned error status (e.g. 401, 429, 500)
                     error_bytes = await upstream_resp.aread()
                     await upstream_resp.aclose()
                     await client.aclose()
@@ -334,7 +297,6 @@ async def handle_proxy_request(
                     last_error_detail = f"Provider '{section.name}' returned status {upstream_resp.status_code}"
 
                     await save_proxy_log(
-                        db=db,
                         request_id=request_id,
                         section=section,
                         endpoint=endpoint,
@@ -355,13 +317,11 @@ async def handle_proxy_request(
                     continue
 
             else:
-                # Non-streaming request
                 async with client:
                     resp = await client.post(target_url, json=forward_body, headers=headers)
                     latency = int((time.monotonic() - start_time) * 1000)
 
                     if resp.status_code < 400:
-                        # Success
                         try:
                             resp_json = resp.json()
                         except Exception:
@@ -370,7 +330,6 @@ async def handle_proxy_request(
                         prompt_tokens, comp_tokens = extract_usage_tokens(resp_json)
 
                         await save_proxy_log(
-                            db=db,
                             request_id=request_id,
                             section=section,
                             endpoint=endpoint,
@@ -398,7 +357,6 @@ async def handle_proxy_request(
                             },
                         )
                     else:
-                        # Upstream error (4xx or 5xx)
                         try:
                             resp_json = resp.json()
                         except Exception:
@@ -409,7 +367,6 @@ async def handle_proxy_request(
                         last_error_detail = f"Provider '{section.name}' returned status {resp.status_code}"
 
                         await save_proxy_log(
-                            db=db,
                             request_id=request_id,
                             section=section,
                             endpoint=endpoint,
@@ -437,7 +394,6 @@ async def handle_proxy_request(
             last_error_body = {"error": err_msg}
 
             await save_proxy_log(
-                db=db,
                 request_id=request_id,
                 section=section,
                 endpoint=endpoint,
@@ -457,7 +413,6 @@ async def handle_proxy_request(
             )
             continue
 
-    # All candidate sections exhausted without success
     logger.error(f"All {len(candidates)} providers failed for request {request_id}")
     return Response(
         content=json.dumps({

@@ -129,5 +129,30 @@ class TestModelResolutionLogic(unittest.TestCase):
             self.assertFalse(is_gen, f"Failed for candidate: {val}")
 
 
+class TestTortoiseORMStats(unittest.IsolatedAsyncioTestCase):
+    """Test stats aggregation and health endpoints with Tortoise ORM."""
+
+    async def test_stats_empty_database(self):
+        from tortoise import Tortoise
+        from app.router_admin import get_stats, health_check
+
+        await Tortoise.init(
+            db_url="sqlite://:memory:",
+            modules={"models": ["app.models"]}
+        )
+        await Tortoise.generate_schemas()
+
+        health = await health_check()
+        self.assertEqual(health["status"], "healthy")
+        self.assertEqual(health["orm"], "tortoise-orm")
+
+        stats = await get_stats()
+        self.assertEqual(stats.total_requests, 0)
+        self.assertEqual(stats.success_rate, 0.0)
+        self.assertEqual(stats.per_section, [])
+
+        await Tortoise.close_connections()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -62,13 +62,13 @@ class Settings(BaseSettings):
         alias="DIBA_EMBED_URL",
     )
 
-    # ── Text Generation / Chat Model (OpenAI schema, local CPU or external LLM) ──
+    # ── Text Generation / Chat Model (OpenAI schema, LLM proxy, local CPU, or external LLM) ──
     chat_url: str = Field(
-        "http://ibnsina-chat:8080/v1/chat/completions",
+        "http://llm-proxy:8000/v1/chat/completions",
         validation_alias=AliasChoices("CHAT_URL", "CHAT_MODEL_URL", "LLM_URL", "TEXT_GEN_URL", "IBNSINA_CHAT_URL"),
     )
     chat_model: str = Field(
-        "ibnsina-3b",
+        "general",
         validation_alias=AliasChoices("CHAT_MODEL", "CHAT_MODEL_NAME", "LLM_MODEL", "IBNSINA_CHAT_MODEL"),
     )
 

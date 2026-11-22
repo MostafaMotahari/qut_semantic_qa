@@ -1,64 +1,45 @@
-import datetime
-import uuid
-
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, func
-from sqlalchemy.dialects.postgresql import JSONB, UUID
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from tortoise import fields
+from tortoise.models import Model
 
 
-class Base(DeclarativeBase):
-    """Declarative base for all ORM models."""
-    pass
+class ProviderSection(Model):
+    """Represents a configured LLM provider endpoint (e.g. OpenAI GPT-4, Groq, local IbnSina)."""
+
+    id = fields.IntField(primary_key=True)
+    name = fields.CharField(max_length=255, unique=True, index=True)
+    base_url = fields.TextField()
+    api_key = fields.TextField()
+    model = fields.CharField(max_length=255, index=True)
+    is_active = fields.BooleanField(default=True)
+    priority = fields.IntField(default=0)
+    max_retries = fields.IntField(default=3)
+    timeout_seconds = fields.IntField(default=60)
+    created_at = fields.DatetimeField(auto_now_add=True)
+    updated_at = fields.DatetimeField(auto_now=True)
+
+    class Meta:
+        table = "provider_sections"
 
 
-class ProviderSection(Base):
-    """Represents a configured LLM provider endpoint (e.g. OpenAI GPT-4, Anthropic Claude)."""
-
-    __tablename__ = "provider_sections"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    name: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
-    base_url: Mapped[str] = mapped_column(Text, nullable=False)
-    api_key: Mapped[str] = mapped_column(Text, nullable=False)
-    model: Mapped[str] = mapped_column(String(255), nullable=False)
-    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
-    priority: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
-    max_retries: Mapped[int] = mapped_column(Integer, default=3, server_default="3")
-    timeout_seconds: Mapped[int] = mapped_column(Integer, default=60, server_default="60")
-    created_at: Mapped[datetime.datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now()
-    )
-    updated_at: Mapped[datetime.datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
-    )
-
-    logs: Mapped[list["ProxyLog"]] = relationship(back_populates="section", lazy="selectin")
-
-
-class ProxyLog(Base):
+class ProxyLog(Model):
     """Log entry for a single proxy attempt against a provider section."""
 
-    __tablename__ = "proxy_logs"
+    id = fields.IntField(primary_key=True)
+    request_id = fields.UUIDField(index=True)
+    section_id = fields.IntField(null=True)
+    section_name = fields.CharField(max_length=255, null=True)
+    endpoint = fields.CharField(max_length=255)
+    request_model = fields.CharField(max_length=255, null=True)
+    resolved_model = fields.CharField(max_length=255, null=True)
+    request_body = fields.JSONField(null=True)
+    response_body = fields.JSONField(null=True)
+    status_code = fields.IntField(null=True)
+    is_success = fields.BooleanField(default=False)
+    error_message = fields.TextField(null=True)
+    latency_ms = fields.IntField(null=True)
+    tokens_prompt = fields.IntField(null=True)
+    tokens_completion = fields.IntField(null=True)
+    created_at = fields.DatetimeField(auto_now_add=True, index=True)
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    request_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False, index=True)
-    section_id: Mapped[int | None] = mapped_column(
-        Integer, ForeignKey("provider_sections.id", ondelete="SET NULL"), nullable=True
-    )
-    section_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    endpoint: Mapped[str] = mapped_column(String(255), nullable=False)
-    request_model: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    resolved_model: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    request_body: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
-    response_body: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
-    status_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    is_success: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
-    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
-    latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    tokens_prompt: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    tokens_completion: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    created_at: Mapped[datetime.datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now()
-    )
-
-    section: Mapped[ProviderSection | None] = relationship(back_populates="logs", lazy="selectin")
+    class Meta:
+        table = "proxy_logs"

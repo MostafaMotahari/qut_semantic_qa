@@ -2,11 +2,9 @@ import datetime
 import uuid
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import delete, func, select
-from sqlalchemy.ext.asyncio import AsyncSession
+from fastapi import APIRouter, HTTPException, Query, status
+from tortoise import Tortoise
 
-from app.database import get_db
 from app.models import ProviderSection, ProxyLog
 from app.schemas import (
     ProviderSectionCreate,
@@ -26,15 +24,14 @@ router = APIRouter(prefix="/api", tags=["admin"])
 # ---------------------------------------------------------------------------
 
 @router.get("/health")
-async def health_check(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
-    """Health status and active section count."""
+async def health_check() -> dict[str, Any]:
+    """Health status and active section count via Tortoise ORM."""
     try:
-        stmt = select(func.count(ProviderSection.id)).where(ProviderSection.is_active.is_(True))
-        result = await db.execute(stmt)
-        active_sections = result.scalar_one_or_none() or 0
+        active_sections = await ProviderSection.filter(is_active=True).count()
         return {
             "status": "healthy",
             "database": "connected",
+            "orm": "tortoise-orm",
             "active_sections": active_sections,
             "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         }
@@ -51,24 +48,20 @@ async def health_check(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 @router.get("/sections", response_model=list[ProviderSectionResponse])
-async def list_sections(db: AsyncSession = Depends(get_db)):
+async def list_sections():
     """List all configured provider sections ordered by priority."""
-    stmt = select(ProviderSection).order_by(ProviderSection.priority.asc(), ProviderSection.id.asc())
-    result = await db.execute(stmt)
-    return result.scalars().all()
+    sections = await ProviderSection.all().order_by("priority", "id")
+    return [ProviderSectionResponse.model_validate(s) for s in sections]
 
 
 @router.post("/sections", response_model=ProviderSectionResponse, status_code=status.HTTP_201_CREATED)
-async def create_section(
-    payload: ProviderSectionCreate,
-    db: AsyncSession = Depends(get_db),
-):
+async def create_section(payload: ProviderSectionCreate):
     """Register a new provider section."""
-    existing = await db.execute(select(ProviderSection).where(ProviderSection.name == payload.name))
-    if existing.scalar_one_or_none() is not None:
+    existing = await ProviderSection.get_or_none(name=payload.name.strip())
+    if existing is not None:
         raise HTTPException(status_code=400, detail=f"A section named '{payload.name}' already exists")
 
-    section = ProviderSection(
+    section = await ProviderSection.create(
         name=payload.name.strip(),
         base_url=payload.base_url.strip().rstrip("/"),
         api_key=payload.api_key.strip(),
@@ -78,40 +71,30 @@ async def create_section(
         max_retries=payload.max_retries,
         timeout_seconds=payload.timeout_seconds,
     )
-    db.add(section)
-    await db.commit()
-    await db.refresh(section)
-    return section
+    return ProviderSectionResponse.model_validate(section)
 
 
 @router.get("/sections/{section_id}", response_model=ProviderSectionResponse)
-async def get_section(section_id: int, db: AsyncSession = Depends(get_db)):
+async def get_section(section_id: int):
     """Fetch single section by ID."""
-    section = await db.get(ProviderSection, section_id)
+    section = await ProviderSection.get_or_none(id=section_id)
     if not section:
         raise HTTPException(status_code=404, detail="Section not found")
-    return section
+    return ProviderSectionResponse.model_validate(section)
 
 
 @router.put("/sections/{section_id}", response_model=ProviderSectionResponse)
-async def update_section(
-    section_id: int,
-    payload: ProviderSectionUpdate,
-    db: AsyncSession = Depends(get_db),
-):
+async def update_section(section_id: int, payload: ProviderSectionUpdate):
     """Update section configuration."""
-    section = await db.get(ProviderSection, section_id)
+    section = await ProviderSection.get_or_none(id=section_id)
     if not section:
         raise HTTPException(status_code=404, detail="Section not found")
 
     update_data = payload.model_dump(exclude_unset=True)
 
-    # Check for name uniqueness if name is changing
     if "name" in update_data and update_data["name"] != section.name:
-        existing = await db.execute(
-            select(ProviderSection).where(ProviderSection.name == update_data["name"])
-        )
-        if existing.scalar_one_or_none() is not None:
+        existing = await ProviderSection.get_or_none(name=update_data["name"].strip())
+        if existing is not None:
             raise HTTPException(status_code=400, detail=f"Name '{update_data['name']}' already in use")
 
     for field, val in update_data.items():
@@ -121,34 +104,29 @@ async def update_section(
             val = val.strip()
         setattr(section, field, val)
 
-    section.updated_at = datetime.datetime.now(datetime.timezone.utc)
-    await db.commit()
-    await db.refresh(section)
-    return section
+    await section.save()
+    return ProviderSectionResponse.model_validate(section)
 
 
 @router.delete("/sections/{section_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_section(section_id: int, db: AsyncSession = Depends(get_db)):
+async def delete_section(section_id: int):
     """Delete a provider section."""
-    section = await db.get(ProviderSection, section_id)
+    section = await ProviderSection.get_or_none(id=section_id)
     if not section:
         raise HTTPException(status_code=404, detail="Section not found")
-    await db.delete(section)
-    await db.commit()
+    await section.delete()
     return None
 
 
 @router.patch("/sections/{section_id}/toggle", response_model=ProviderSectionResponse)
-async def toggle_section_active(section_id: int, db: AsyncSession = Depends(get_db)):
+async def toggle_section_active(section_id: int):
     """Toggle a section's is_active status between true and false."""
-    section = await db.get(ProviderSection, section_id)
+    section = await ProviderSection.get_or_none(id=section_id)
     if not section:
         raise HTTPException(status_code=404, detail="Section not found")
     section.is_active = not section.is_active
-    section.updated_at = datetime.datetime.now(datetime.timezone.utc)
-    await db.commit()
-    await db.refresh(section)
-    return section
+    await section.save()
+    return ProviderSectionResponse.model_validate(section)
 
 
 # ---------------------------------------------------------------------------
@@ -163,72 +141,48 @@ async def list_logs(
     is_success: bool | None = None,
     endpoint: str | None = None,
     request_model: str | None = None,
-    db: AsyncSession = Depends(get_db),
 ):
-    """Paginated list of proxy call logs with optional filtering."""
-    filters = []
+    """Paginated list of proxy call logs with optional filtering via Tortoise ORM."""
+    query = ProxyLog.all()
+
     if section_id is not None:
-        filters.append(ProxyLog.section_id == section_id)
+        query = query.filter(section_id=section_id)
     if is_success is not None:
-        filters.append(ProxyLog.is_success.is_(is_success))
+        query = query.filter(is_success=is_success)
     if endpoint:
-        filters.append(ProxyLog.endpoint == endpoint)
+        query = query.filter(endpoint=endpoint)
     if request_model:
-        filters.append(ProxyLog.request_model.ilike(f"%{request_model}%"))
+        query = query.filter(request_model__icontains=request_model)
 
-    count_stmt = select(func.count(ProxyLog.id))
-    if filters:
-        count_stmt = count_stmt.where(*filters)
-    total = (await db.execute(count_stmt)).scalar_one_or_none() or 0
-
+    total = await query.count()
     offset = (page - 1) * page_size
-    stmt = (
-        select(ProxyLog)
-        .order_by(ProxyLog.created_at.desc(), ProxyLog.id.desc())
-        .offset(offset)
-        .limit(page_size)
-    )
-    if filters:
-        stmt = stmt.where(*filters)
-
-    items = (await db.execute(stmt)).scalars().all()
+    items = await query.order_by("-created_at", "-id").offset(offset).limit(page_size)
 
     return ProxyLogListResponse(
         total=total,
         page=page,
         page_size=page_size,
-        items=items,
+        items=[ProxyLogResponse.model_validate(item) for item in items],
     )
 
 
 @router.get("/logs/{request_id}", response_model=list[ProxyLogResponse])
-async def get_logs_by_request_id(
-    request_id: uuid.UUID,
-    db: AsyncSession = Depends(get_db),
-):
+async def get_logs_by_request_id(request_id: uuid.UUID):
     """Retrieve all attempt logs associated with a single request trace ID."""
-    stmt = (
-        select(ProxyLog)
-        .where(ProxyLog.request_id == request_id)
-        .order_by(ProxyLog.created_at.asc(), ProxyLog.id.asc())
-    )
-    results = (await db.execute(stmt)).scalars().all()
+    results = await ProxyLog.filter(request_id=request_id).order_by("created_at", "id")
     if not results:
         raise HTTPException(status_code=404, detail="No logs found for this request ID")
-    return results
+    return [ProxyLogResponse.model_validate(r) for r in results]
 
 
 @router.delete("/logs", status_code=status.HTTP_200_OK)
 async def clear_old_logs(
     days: int = Query(default=30, ge=1, description="Delete logs older than N days"),
-    db: AsyncSession = Depends(get_db),
 ):
     """Delete log entries older than the specified retention window."""
     cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)
-    stmt = delete(ProxyLog).where(ProxyLog.created_at < cutoff)
-    result = await db.execute(stmt)
-    await db.commit()
-    return {"deleted_rows": result.rowcount, "cutoff_date": cutoff.isoformat()}
+    deleted_rows = await ProxyLog.filter(created_at__lt=cutoff).delete()
+    return {"deleted_rows": deleted_rows, "cutoff_date": cutoff.isoformat()}
 
 
 # ---------------------------------------------------------------------------
@@ -236,61 +190,67 @@ async def clear_old_logs(
 # ---------------------------------------------------------------------------
 
 @router.get("/stats", response_model=StatsResponse)
-async def get_stats(db: AsyncSession = Depends(get_db)):
+async def get_stats():
     """Aggregate statistics including overall metrics and per-section breakdown."""
-    # Global aggregates
-    global_stmt = select(
-        func.count(ProxyLog.id).label("total"),
-        func.sum(func.case((ProxyLog.is_success.is_(True), 1), else_=0)).label("success"),
-        func.sum(func.case((ProxyLog.is_success.is_(False), 1), else_=0)).label("failure"),
-        func.avg(ProxyLog.latency_ms).label("avg_latency"),
-        func.sum(ProxyLog.tokens_prompt).label("prompt_tokens"),
-        func.sum(ProxyLog.tokens_completion).label("comp_tokens"),
-    )
-    g_res = (await db.execute(global_stmt)).one()
+    conn = Tortoise.get_connection("default")
 
-    total = g_res.total or 0
-    success = g_res.success or 0
-    failure = g_res.failure or 0
+    # Global summary
+    global_query = """
+        SELECT
+            COUNT(id) AS total,
+            COALESCE(SUM(CASE WHEN is_success THEN 1 ELSE 0 END), 0) AS success,
+            COALESCE(SUM(CASE WHEN NOT is_success THEN 1 ELSE 0 END), 0) AS failure,
+            AVG(latency_ms) AS avg_latency,
+            COALESCE(SUM(tokens_prompt), 0) AS prompt_tokens,
+            COALESCE(SUM(tokens_completion), 0) AS comp_tokens
+        FROM proxy_logs
+    """
+    g_res = await conn.execute_query_dict(global_query)
+    row = g_res[0] if g_res else {}
+
+    total = int(row.get("total") or 0)
+    success = int(row.get("success") or 0)
+    failure = int(row.get("failure") or 0)
     success_rate = round((success / total * 100), 1) if total > 0 else 0.0
-    avg_latency = round(float(g_res.avg_latency), 1) if g_res.avg_latency is not None else None
-    prompt_tokens = int(g_res.prompt_tokens or 0)
-    comp_tokens = int(g_res.comp_tokens or 0)
+    avg_latency = round(float(row["avg_latency"]), 1) if row.get("avg_latency") is not None else None
+    prompt_tokens = int(row.get("prompt_tokens") or 0)
+    comp_tokens = int(row.get("comp_tokens") or 0)
 
-    # Per-section breakdown
-    sec_stmt = (
-        select(
-            ProxyLog.section_id,
-            ProxyLog.section_name,
-            func.count(ProxyLog.id).label("total"),
-            func.sum(func.case((ProxyLog.is_success.is_(True), 1), else_=0)).label("success"),
-            func.sum(func.case((ProxyLog.is_success.is_(False), 1), else_=0)).label("failure"),
-            func.avg(ProxyLog.latency_ms).label("avg_latency"),
-            func.sum(ProxyLog.tokens_prompt).label("prompt_tokens"),
-            func.sum(ProxyLog.tokens_completion).label("comp_tokens"),
-        )
-        .group_by(ProxyLog.section_id, ProxyLog.section_name)
-        .order_by(func.count(ProxyLog.id).desc())
-    )
-    sec_rows = (await db.execute(sec_stmt)).all()
+    # Per-section summary
+    sec_query = """
+        SELECT
+            section_id,
+            section_name,
+            COUNT(id) AS total,
+            COALESCE(SUM(CASE WHEN is_success THEN 1 ELSE 0 END), 0) AS success,
+            COALESCE(SUM(CASE WHEN NOT is_success THEN 1 ELSE 0 END), 0) AS failure,
+            AVG(latency_ms) AS avg_latency,
+            COALESCE(SUM(tokens_prompt), 0) AS prompt_tokens,
+            COALESCE(SUM(tokens_completion), 0) AS comp_tokens
+        FROM proxy_logs
+        GROUP BY section_id, section_name
+        ORDER BY COUNT(id) DESC
+    """
+    sec_rows = await conn.execute_query_dict(sec_query)
 
     per_section = []
     for r in sec_rows:
-        s_tot = r.total or 0
-        s_succ = r.success or 0
-        s_fail = r.failure or 0
+        s_tot = int(r.get("total") or 0)
+        s_succ = int(r.get("success") or 0)
+        s_fail = int(r.get("failure") or 0)
         s_rate = round((s_succ / s_tot * 100), 1) if s_tot > 0 else 0.0
+        s_lat = round(float(r["avg_latency"]), 1) if r.get("avg_latency") is not None else None
         per_section.append(
             SectionStatsItem(
-                section_id=r.section_id,
-                section_name=r.section_name or "Unknown",
+                section_id=r.get("section_id"),
+                section_name=r.get("section_name") or "Unknown",
                 total_requests=s_tot,
                 success_count=s_succ,
                 failure_count=s_fail,
                 success_rate=s_rate,
-                avg_latency_ms=round(float(r.avg_latency), 1) if r.avg_latency is not None else None,
-                total_prompt_tokens=int(r.prompt_tokens or 0),
-                total_completion_tokens=int(r.comp_tokens or 0),
+                avg_latency_ms=s_lat,
+                total_prompt_tokens=int(r.get("prompt_tokens") or 0),
+                total_completion_tokens=int(r.get("comp_tokens") or 0),
             )
         )
 

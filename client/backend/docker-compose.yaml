@@ -159,7 +159,7 @@ services:
     container_name: llm-proxy
     restart: unless-stopped
     environment:
-      - LLM_PROXY_DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/llm_proxy
+      - LLM_PROXY_DATABASE_URL=postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/llm_proxy
       - LLM_PROXY_MAX_RETRIES=${LLM_PROXY_MAX_RETRIES:-3}
       - LLM_PROXY_DEFAULT_TIMEOUT=${LLM_PROXY_DEFAULT_TIMEOUT:-60}
     ports:

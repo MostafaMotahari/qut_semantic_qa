@@ -667,7 +667,7 @@
                             <th>Priority</th>
                             <th>Retries</th>
                             <th>Timeout</th>
-                            <th style="width: 120px;">Actions</th>
+                            <th style="width: 175px;">Actions</th>
                         </tr>
                     </thead>
                     <tbody id="sections-tbody">
@@ -1063,6 +1063,11 @@
             const tbody = document.getElementById('sections-tbody');
             try {
                 const res = await fetch(`${BASE_PREFIX}/api/sections`);
+                if (!res.ok) {
+                    const text = await res.text();
+                    tbody.innerHTML = `<tr><td colspan="9" style="text-align:center; color:var(--danger); padding:2rem;">HTTP ${res.status}: ${escapeHtml(text.slice(0, 200))}</td></tr>`;
+                    return;
+                }
                 const sections = await res.json();
                 cachedSections = sections;
                 populateFilterSectionsDropdown(sections);
@@ -1095,6 +1100,7 @@
                         <td><span class="mono">${s.timeout_seconds}s</span></td>
                         <td>
                             <div class="btn-group">
+                                <button class="btn btn-outline btn-sm" onclick="cloneSection(${s.id})">Clone</button>
                                 <button class="btn btn-outline btn-sm" onclick="editSection(${s.id})">Edit</button>
                                 <button class="btn btn-danger btn-sm" onclick="deleteSection(${s.id})">Delete</button>
                             </div>
@@ -1143,6 +1149,22 @@
 
         function closeSectionModal() {
             document.getElementById('section-modal').close();
+        }
+
+        function cloneSection(id) {
+            const s = cachedSections.find(x => x.id === id);
+            if (!s) return;
+            document.getElementById('modal-section-title').textContent = `Clone Provider: ${s.name}`;
+            document.getElementById('section-form-id').value = '';
+            document.getElementById('sec-name').value = `${s.name}-copy`;
+            document.getElementById('sec-model').value = s.model;
+            document.getElementById('sec-base-url').value = s.base_url;
+            document.getElementById('sec-api-key').value = s.api_key;
+            document.getElementById('sec-priority').value = s.priority;
+            document.getElementById('sec-max-retries').value = s.max_retries;
+            document.getElementById('sec-timeout').value = s.timeout_seconds;
+            document.getElementById('sec-is-active').checked = s.is_active;
+            document.getElementById('section-modal').showModal();
         }
 
         function editSection(id) {
@@ -1233,6 +1255,11 @@
 
             try {
                 const res = await fetch(`${BASE_PREFIX}/api/logs${query}`);
+                if (!res.ok) {
+                    const text = await res.text();
+                    tbody.innerHTML = `<tr><td colspan="10" style="text-align:center; color:var(--danger); padding:2rem;">HTTP ${res.status}: ${escapeHtml(text.slice(0, 200))}</td></tr>`;
+                    return;
+                }
                 const data = await res.json();
                 totalPages = Math.max(1, Math.ceil(data.total / data.page_size));
 
@@ -1334,6 +1361,11 @@
         async function loadStats() {
             try {
                 const res = await fetch(`${BASE_PREFIX}/api/stats`);
+                if (!res.ok) {
+                    const text = await res.text();
+                    showToast(`Error ${res.status}: ${text.slice(0, 100)}`, 'error');
+                    return;
+                }
                 const data = await res.json();
 
                 document.getElementById('stat-total-requests').textContent = Number(data.total_requests).toLocaleString();
