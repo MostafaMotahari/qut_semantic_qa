@@ -98,6 +98,130 @@ class MessageRelation(Model):
         unique_together = (("source", "target"),)
 
 
+class Conversation(Model):
+    id = fields.IntField(primary_key=True)
+    reply_root = fields.OneToOneField(
+        "models.Message",
+        related_name="root_conversation",
+        null=True,
+        on_delete=fields.SET_NULL,
+    )
+    messages = fields.ManyToManyField(
+        "models.Message",
+        related_name="conversations",
+        through="conversation_message",
+        forward_key="message_id",
+        backward_key="conversation_id",
+    )
+
+    class Meta:
+        app = "models"
+
+
+class ConversationClaim(Model):
+    """AI-extracted claim belonging to a conversation."""
+
+    id = fields.IntField(primary_key=True)
+    conversation = fields.ForeignKey(
+        "models.Conversation",
+        related_name="claims",
+        on_delete=fields.CASCADE,
+        index=True,
+    )
+    claim_text = fields.TextField()
+    embedding = VectorField(dimensions=1024, null=True)
+    claim_type = fields.CharField(max_length=128, null=True, index=True)
+    evidence_basis = fields.TextField(null=True)
+    sentiment = fields.CharField(max_length=32, null=True, index=True)
+    source_messages = fields.ManyToManyField(
+        "models.Message",
+        related_name="source_claims",
+        through="conversation_claim_source_message",
+        forward_key="message_id",
+        backward_key="claim_id",
+    )
+
+    class Meta:
+        app = "models"
+
+
+class ConversationEntity(Model):
+    """Canonical entity extracted by AI from conversations."""
+
+    id = fields.IntField(primary_key=True)
+    canonical_name = fields.CharField(max_length=512, index=True)
+    entity_type = fields.CharField(max_length=128, null=True, index=True)
+    description = fields.TextField(null=True)
+
+    class Meta:
+        app = "models"
+        unique_together = (("canonical_name", "entity_type"),)
+
+
+class ConversationEntityClaim(Model):
+    """Association between a ConversationEntity and a ConversationClaim with confidence."""
+
+    id = fields.IntField(primary_key=True)
+    entity = fields.ForeignKey(
+        "models.ConversationEntity",
+        related_name="entity_claims",
+        on_delete=fields.CASCADE,
+        index=True,
+    )
+    claim = fields.ForeignKey(
+        "models.ConversationClaim",
+        related_name="entity_claims",
+        on_delete=fields.CASCADE,
+        index=True,
+    )
+    confidence = fields.FloatField(null=True)
+
+    class Meta:
+        app = "models"
+        unique_together = (("entity", "claim"),)
+
+
+class ConversationTopic(Model):
+    """Hierarchical topic extracted by AI from conversations."""
+
+    id = fields.IntField(primary_key=True)
+    name = fields.CharField(max_length=512, unique=True)
+    description = fields.TextField(null=True)
+    parent = fields.ForeignKey(
+        "models.ConversationTopic",
+        related_name="children",
+        null=True,
+        on_delete=fields.SET_NULL,
+        index=True,
+    )
+
+    class Meta:
+        app = "models"
+
+
+class ConversationTopicClaim(Model):
+    """Association between a ConversationTopic and a ConversationClaim with confidence."""
+
+    id = fields.IntField(primary_key=True)
+    topic = fields.ForeignKey(
+        "models.ConversationTopic",
+        related_name="topic_claims",
+        on_delete=fields.CASCADE,
+        index=True,
+    )
+    claim = fields.ForeignKey(
+        "models.ConversationClaim",
+        related_name="topic_claims",
+        on_delete=fields.CASCADE,
+        index=True,
+    )
+    confidence = fields.FloatField(null=True)
+
+    class Meta:
+        app = "models"
+        unique_together = (("topic", "claim"),)
+
+
 class MessageRepository:
     @staticmethod
     def _to_vector(embedding: list[float]) -> str:

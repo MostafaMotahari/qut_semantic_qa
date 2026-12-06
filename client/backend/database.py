@@ -1,6 +1,6 @@
 TORTOISE_ORM = {
     "connections": {
-        "default": "postgresql://postgres:postgres@localhost:5432/datasets"
+        "default": "postgresql://postgres:postgres@localhost:5432/mydb"
     },
     "apps": {
         "models": {

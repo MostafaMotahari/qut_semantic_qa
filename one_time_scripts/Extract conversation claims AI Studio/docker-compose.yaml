@@ -1,0 +1,109 @@
+services:
+
+  # ── ParsBERT NER Service (CPU) ──────────────────────────────────────────────
+  # HuggingFace: https://huggingface.co/HooshvareLab/bert-fa-zwnj-base-ner
+  # - Pure CPU execution (no GPU required)
+  # - Internal endpoint on `infra` network: POST http://parsbert-ner:8000/extract
+  # - Health endpoint: GET http://parsbert-ner:8000/health
+
+  parsbert-ner:
+    build:
+      context: ./ner_service
+      dockerfile: Dockerfile
+    container_name: parsbert-ner
+    restart: unless-stopped
+    environment:
+      NER_MODEL_REPO: "${NER_MODEL_REPO:-HooshvareLab/bert-fa-zwnj-base-ner}"
+      NER_CPU_THREADS: "${NER_CPU_THREADS:-4}"
+      NER_MAX_WORKERS: "${NER_MAX_WORKERS:-1}"
+      NER_SCORE_THRESHOLD: "${NER_SCORE_THRESHOLD:-0.45}"
+      NER_MAX_WINDOWS: "${NER_MAX_WINDOWS:-4}"
+      NER_WINDOW_CHARS: "${NER_WINDOW_CHARS:-850}"
+      HF_HOME: "/root/.cache/huggingface"
+    volumes:
+      - parsbert_ner_models:/root/.cache/huggingface
+    expose:
+      - "8000"
+    # Optional localhost bind for debugging:
+    # ports:
+    #   - "127.0.0.1:${NER_PORT:-8300}:8000"
+    networks:
+      - infra
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 120s
+
+  # ── Claim Extraction Workflow (AI Studio Gemma 4 26B) ───────────────────────
+  # Connects over `infra` network to:
+  #   - postgres:5432   (existing DB from client/backend/docker-compose.yaml)
+  #   - redis:6379      (existing Redis from client/backend/docker-compose.yaml)
+  #   - diba-embed:8080 (existing CPU Diba-Embed from client/backend/docker-compose.yaml)
+  #   - parsbert-ner:8000 (CPU ParsBERT NER service above)
+  #   - Google AI Studio OpenAI-compatible API (gemma-4-26b-a4b-it)
+
+  claim-extractor:
+    build:
+      context: ./extractor
+      dockerfile: Dockerfile
+    container_name: claim-extractor-ai-studio
+    restart: "${EXTRACTOR_RESTART:-no}"
+    depends_on:
+      parsbert-ner:
+        condition: service_healthy
+    environment:
+      # Google AI Studio / OpenAI-compatible endpoint
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
+      OPENAI_API_URL: "${OPENAI_API_URL:-https://generativelanguage.googleapis.com/v1beta/openai/chat/completions}"
+      OPENAI_MODEL: "${OPENAI_MODEL:-gemma-4-26b-a4b-it}"
+      OPENAI_AUTH_HEADER: "${OPENAI_AUTH_HEADER:-bearer}"
+      EXTRACTION_REASONING_EFFORT: "${EXTRACTION_REASONING_EFFORT:-}"
+
+      # Concurrency, Rate Limits & Daily Quota (~14k RPD on AI Studio)
+      EXTRACTION_CONCURRENCY: "${EXTRACTION_CONCURRENCY:-16}"
+      EXTRACTION_BATCH_SIZE: "${EXTRACTION_BATCH_SIZE:-50}"
+      EXTRACTION_RPM_LIMIT: "${EXTRACTION_RPM_LIMIT:-0}"
+      EXTRACTION_TPM_LIMIT: "${EXTRACTION_TPM_LIMIT:-0}"
+      EXTRACTION_MAX_REQUESTS: "${EXTRACTION_MAX_REQUESTS:-14000}"
+      EXTRACTION_SLEEP_ON_QUOTA_SECONDS: "${EXTRACTION_SLEEP_ON_QUOTA_SECONDS:-0}"
+      EXTRACTION_TEMPERATURE: "${EXTRACTION_TEMPERATURE:-0.1}"
+      EXTRACTION_MAX_TOKENS: "${EXTRACTION_MAX_TOKENS:-4096}"
+      EXTRACTION_RESPONSE_FORMAT: "${EXTRACTION_RESPONSE_FORMAT:-auto}"
+      EXTRACTION_TIMEOUT: "${EXTRACTION_TIMEOUT:-120}"
+
+      # Context Window Guard & Top-N Entity Retrieval
+      EXTRACTION_MAX_CONTEXT_WINDOW: "${EXTRACTION_MAX_CONTEXT_WINDOW:-32768}"
+      EXTRACTION_RESERVE_OUTPUT_TOKENS: "${EXTRACTION_RESERVE_OUTPUT_TOKENS:-}"
+      EXTRACTION_CONTEXT_HEADROOM_RATIO: "${EXTRACTION_CONTEXT_HEADROOM_RATIO:-0.15}"
+      TOP_N_ENTITIES: "${TOP_N_ENTITIES:-60}"
+      NER_SERVICE_URL: "${NER_SERVICE_URL:-http://parsbert-ner:8000/extract}"
+      DIBA_EMBED_URL: "${DIBA_EMBED_URL:-http://diba-embed:8080/v1/embeddings}"
+      DIBA_EMBED_BATCH_SIZE: "${DIBA_EMBED_BATCH_SIZE:-16}"
+      LOCAL_RETRIEVAL_CONCURRENCY: "${LOCAL_RETRIEVAL_CONCURRENCY:-2}"
+
+      # Postgres, Redis & Persistent State
+      DATABASE_URL: "${DATABASE_URL:-postgresql://postgres:postgres@postgres:5432/datasets}"
+      REDIS_URL: "${REDIS_URL:-redis://redis:6379/0}"
+      REDIS_PREFIX: "${REDIS_PREFIX:-qut_claim_extraction}"
+      EXTRACTION_STATE_BACKEND: "${EXTRACTION_STATE_BACKEND:-auto}"
+      EXTRACTION_STATE_DIR: "/app/state"
+      EXTRACTION_CHECKPOINT_FILE: "/app/state/extraction_checkpoint.json"
+      EXTRACTION_JOURNAL_FILE: "/app/state/extraction_journal.jsonl"
+      ENTITY_EMBED_CACHE_FILE: "/app/state/entity_embeddings_cache.npz"
+      EXTRACTION_CHECKPOINT_EVERY: "${EXTRACTION_CHECKPOINT_EVERY:-1}"
+    volumes:
+      - extractor_state:/app/state
+    networks:
+      - infra
+
+networks:
+  infra:
+    external: true
+    name: infra
+
+volumes:
+  parsbert_ner_models:
+  extractor_state:
