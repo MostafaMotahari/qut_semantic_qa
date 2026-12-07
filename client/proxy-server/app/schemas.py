@@ -2,7 +2,9 @@ import datetime
 import uuid
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, computed_field
+
+from app.key_pool import mask_api_key, parse_api_keys
 
 
 # ---------------------------------------------------------------------------
@@ -13,13 +15,16 @@ class ProviderSectionCreate(BaseModel):
     """Schema for creating a new provider section."""
 
     name: str = Field(..., max_length=255, description="Unique human-friendly name")
-    base_url: str = Field(..., description="Provider base URL (e.g. https://api.openai.com)")
-    api_key: str = Field(..., description="Provider API key")
-    model: str = Field(..., max_length=255, description="Model identifier (e.g. gpt-4o)")
+    base_url: str = Field(..., description="Provider base URL (e.g. https://generativelanguage.googleapis.com/v1beta/openai)")
+    api_key: str = Field(..., description="Single API key or multiple newline/comma-separated API keys")
+    model: str = Field(..., max_length=255, description="Model identifier (e.g. gemma-4-26b-a4b-it)")
     is_active: bool = Field(default=True)
     priority: int = Field(default=0, description="Lower = tried first")
     max_retries: int = Field(default=3, ge=0)
-    timeout_seconds: int = Field(default=60, ge=1)
+    timeout_seconds: int = Field(default=120, ge=1)
+    tpm_limit: int = Field(default=0, ge=0, description="Optional per-key 60s TPM cap (0 = disabled/reactive only)")
+    rpm_limit: int = Field(default=0, ge=0, description="Optional per-key 60s RPM cap (0 = disabled)")
+    cooldown_seconds: int = Field(default=60, ge=1, description="Base 429 cooldown seconds per key")
 
 
 class ProviderSectionUpdate(BaseModel):
@@ -33,6 +38,16 @@ class ProviderSectionUpdate(BaseModel):
     priority: int | None = None
     max_retries: int | None = Field(default=None, ge=0)
     timeout_seconds: int | None = Field(default=None, ge=1)
+    tpm_limit: int | None = Field(default=None, ge=0)
+    rpm_limit: int | None = Field(default=None, ge=0)
+    cooldown_seconds: int | None = Field(default=None, ge=1)
+
+
+class ProviderSectionKeysUpdate(BaseModel):
+    """Add or replace keys for a provider section."""
+
+    api_keys: list[str] = Field(..., min_length=1)
+    replace: bool = Field(default=False, description="If true, replace existing keys; if false, append unique keys")
 
 
 class ProviderSectionResponse(BaseModel):
@@ -47,10 +62,58 @@ class ProviderSectionResponse(BaseModel):
     priority: int
     max_retries: int
     timeout_seconds: int
+    tpm_limit: int = 0
+    rpm_limit: int = 0
+    cooldown_seconds: int = 60
     created_at: datetime.datetime
     updated_at: datetime.datetime
 
     model_config = {"from_attributes": True}
+
+    @computed_field
+    @property
+    def key_count(self) -> int:
+        keys = parse_api_keys(self.api_key)
+        return 0 if keys == [""] else len(keys)
+
+    @computed_field
+    @property
+    def masked_keys(self) -> list[str]:
+        keys = parse_api_keys(self.api_key)
+        return [mask_api_key(k) for k in keys if k]
+
+
+# ---------------------------------------------------------------------------
+# Key Pool Status schemas
+# ---------------------------------------------------------------------------
+
+class KeySlotStatusResponse(BaseModel):
+    slot_id: str
+    section_id: int
+    section_name: str
+    model: str
+    key_index: int
+    total_keys_in_section: int
+    key_hint: str
+    is_active: bool
+    status: str
+    cooldown_remaining_seconds: int
+    cooldown_reason: str | None = None
+    tpm_limit: int
+    rpm_limit: int
+    window_tokens_60s: int
+    window_requests_60s: int
+    total_requests: int
+    total_success: int
+    total_429: int
+    last_error: str | None = None
+
+
+class KeyPoolSummaryResponse(BaseModel):
+    total_keys: int
+    ready_keys: int
+    cooling_keys: int
+    items: list[KeySlotStatusResponse]
 
 
 # ---------------------------------------------------------------------------
@@ -64,6 +127,7 @@ class ProxyLogResponse(BaseModel):
     request_id: uuid.UUID
     section_id: int | None = None
     section_name: str | None = None
+    key_hint: str | None = None
     endpoint: str
     request_model: str | None = None
     resolved_model: str | None = None

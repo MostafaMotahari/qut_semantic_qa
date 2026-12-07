@@ -9,7 +9,18 @@ class Settings(BaseSettings):
 
     DATABASE_URL: str = "postgres://postgres:postgres@postgres:5432/llm_proxy"
     MAX_RETRIES: int = 3
-    DEFAULT_TIMEOUT: int = 60
+    DEFAULT_TIMEOUT: int = 120
+
+    # Per-key TPM / RPM pacing & cooldown defaults (0 = no proactive limit unless configured on section)
+    DEFAULT_TPM_LIMIT: int = 0
+    DEFAULT_RPM_LIMIT: int = 0
+    TPM_COOLDOWN_SECONDS: int = 60
+    MAX_COOLDOWN_SECONDS: int = 180
+    RPD_COOLDOWN_SECONDS: int = 3600
+    AUTH_ERROR_COOLDOWN_SECONDS: int = 1800
+    TRANSIENT_COOLDOWN_SECONDS: int = 10
+    TPM_PACING_WAIT_SECONDS: float = 5.0
+    COOLDOWN_WAIT_MAX_SECONDS: float = 0.0
 
     class Config:
         env_prefix = "LLM_PROXY_"

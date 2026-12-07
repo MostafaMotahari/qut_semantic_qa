@@ -1,0 +1,16 @@
+# Exclude large binary assets, caches, and unrelated subprojects from Docker build context
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.venv/
+.env
+.git/
+*.dat
+*.npy
+*.gguf
+*.sql
+data-migration/
+nginx/
+init-db/
+scripts/

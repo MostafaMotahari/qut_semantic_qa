@@ -18,6 +18,27 @@ logging.basicConfig(
 logger = logging.getLogger("llm_proxy")
 
 
+async def _ensure_schema_columns() -> None:
+    """Safely add new columns to existing PostgreSQL/SQLite databases without Aerich."""
+    conn = Tortoise.get_connection("default")
+    statements = [
+        "ALTER TABLE provider_sections ADD COLUMN IF NOT EXISTS tpm_limit INT NOT NULL DEFAULT 0",
+        "ALTER TABLE provider_sections ADD COLUMN IF NOT EXISTS rpm_limit INT NOT NULL DEFAULT 0",
+        "ALTER TABLE provider_sections ADD COLUMN IF NOT EXISTS cooldown_seconds INT NOT NULL DEFAULT 60",
+        "ALTER TABLE proxy_logs ADD COLUMN IF NOT EXISTS key_hint VARCHAR(32)",
+    ]
+    for stmt in statements:
+        try:
+            await conn.execute_script(stmt)
+        except Exception:
+            # Older SQLite builds do not support IF NOT EXISTS on ADD COLUMN; ignore if already present
+            try:
+                fallback_stmt = stmt.replace(" IF NOT EXISTS", "")
+                await conn.execute_script(fallback_stmt)
+            except Exception:
+                pass
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Initialize Tortoise ORM connection and database tables on startup."""
@@ -25,6 +46,7 @@ async def lifespan(app: FastAPI):
     try:
         await Tortoise.init(config=TORTOISE_ORM)
         await Tortoise.generate_schemas()
+        await _ensure_schema_columns()
         logger.info("Tortoise ORM connected and schemas verified.")
     except Exception as e:
         logger.error(f"Error initializing Tortoise ORM: {e}", exc_info=True)
@@ -36,7 +58,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="LLM Proxy Server",
-    description="OpenAI-compatible LLM proxy with provider section rotation, fixed retry, and PostgreSQL audit logging via Tortoise ORM.",
+    description="OpenAI-compatible LLM proxy with multi-key rotation, 429 TPM/RPD cooldowns, and PostgreSQL audit logging via Tortoise ORM.",
     version="1.0.0",
     lifespan=lifespan,
 )

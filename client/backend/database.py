@@ -1,6 +1,11 @@
+import os
+
 TORTOISE_ORM = {
     "connections": {
-        "default": "postgresql://postgres:postgres@localhost:5432/datesets"
+        "default": os.environ.get(
+            "DATABASE_URL",
+            "postgresql://postgres:postgres@localhost:5432/datasets",
+        )
     },
     "apps": {
         "models": {

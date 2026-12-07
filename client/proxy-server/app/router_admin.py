@@ -5,9 +5,15 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, status
 from tortoise import Tortoise
 
+from app.config import settings
+from app.key_pool import parse_api_keys
 from app.models import ProviderSection, ProxyLog
+from app.proxy_service import key_pool
 from app.schemas import (
+    KeyPoolSummaryResponse,
+    KeySlotStatusResponse,
     ProviderSectionCreate,
+    ProviderSectionKeysUpdate,
     ProviderSectionResponse,
     ProviderSectionUpdate,
     ProxyLogListResponse,
@@ -25,14 +31,25 @@ router = APIRouter(prefix="/api", tags=["admin"])
 
 @router.get("/health")
 async def health_check() -> dict[str, Any]:
-    """Health status and active section count via Tortoise ORM."""
+    """Health status and active section/key count via Tortoise ORM."""
     try:
-        active_sections = await ProviderSection.filter(is_active=True).count()
+        active_sections = await ProviderSection.filter(is_active=True).all()
+        snapshots = await key_pool.get_status_snapshot(
+            active_sections,
+            default_tpm_limit=settings.DEFAULT_TPM_LIMIT,
+            default_rpm_limit=settings.DEFAULT_RPM_LIMIT,
+            default_cooldown_seconds=settings.TPM_COOLDOWN_SECONDS,
+        )
+        ready_keys = sum(1 for s in snapshots if s["status"] == "ready")
+        cooling_keys = sum(1 for s in snapshots if s["status"] == "cooling_down")
         return {
             "status": "healthy",
             "database": "connected",
             "orm": "tortoise-orm",
-            "active_sections": active_sections,
+            "active_sections": len(active_sections),
+            "total_active_keys": len(snapshots),
+            "ready_keys": ready_keys,
+            "cooling_keys": cooling_keys,
             "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         }
     except Exception as e:
@@ -56,20 +73,25 @@ async def list_sections():
 
 @router.post("/sections", response_model=ProviderSectionResponse, status_code=status.HTTP_201_CREATED)
 async def create_section(payload: ProviderSectionCreate):
-    """Register a new provider section."""
+    """Register a new provider section (supports single or multi-line/comma-separated keys)."""
     existing = await ProviderSection.get_or_none(name=payload.name.strip())
     if existing is not None:
         raise HTTPException(status_code=400, detail=f"A section named '{payload.name}' already exists")
 
+    normalized_keys = "\n".join(parse_api_keys(payload.api_key)) or "none"
+
     section = await ProviderSection.create(
         name=payload.name.strip(),
         base_url=payload.base_url.strip().rstrip("/"),
-        api_key=payload.api_key.strip(),
+        api_key=normalized_keys,
         model=payload.model.strip(),
         is_active=payload.is_active,
         priority=payload.priority,
         max_retries=payload.max_retries,
         timeout_seconds=payload.timeout_seconds,
+        tpm_limit=payload.tpm_limit,
+        rpm_limit=payload.rpm_limit,
+        cooldown_seconds=payload.cooldown_seconds,
     )
     return ProviderSectionResponse.model_validate(section)
 
@@ -100,10 +122,37 @@ async def update_section(section_id: int, payload: ProviderSectionUpdate):
     for field, val in update_data.items():
         if field == "base_url" and isinstance(val, str):
             val = val.strip().rstrip("/")
+        elif field == "api_key" and isinstance(val, str):
+            val = "\n".join(parse_api_keys(val)) or "none"
         elif isinstance(val, str):
             val = val.strip()
         setattr(section, field, val)
 
+    await section.save()
+    return ProviderSectionResponse.model_validate(section)
+
+
+@router.post("/sections/{section_id}/keys", response_model=ProviderSectionResponse)
+async def add_or_replace_section_keys(section_id: int, payload: ProviderSectionKeysUpdate):
+    """Append unique API keys (or replace all keys) on an existing provider section."""
+    section = await ProviderSection.get_or_none(id=section_id)
+    if not section:
+        raise HTTPException(status_code=404, detail="Section not found")
+
+    incoming: list[str] = []
+    for raw in payload.api_keys:
+        incoming.extend(k for k in parse_api_keys(raw) if k)
+
+    if not incoming:
+        raise HTTPException(status_code=400, detail="No valid API keys provided")
+
+    if payload.replace:
+        merged = list(dict.fromkeys(incoming))
+    else:
+        existing = [k for k in parse_api_keys(section.api_key) if k]
+        merged = list(dict.fromkeys([*existing, *incoming]))
+
+    section.api_key = "\n".join(merged)
     await section.save()
     return ProviderSectionResponse.model_validate(section)
 
@@ -127,6 +176,43 @@ async def toggle_section_active(section_id: int):
     section.is_active = not section.is_active
     await section.save()
     return ProviderSectionResponse.model_validate(section)
+
+
+# ---------------------------------------------------------------------------
+# Key Pool Status & Cooldown Control
+# ---------------------------------------------------------------------------
+
+@router.get("/keys/status", response_model=KeyPoolSummaryResponse)
+async def get_keys_status(section_id: int | None = None):
+    """Inspect per-key readiness, active cooldowns, and 60s TPM/RPM usage."""
+    query = ProviderSection.all().order_by("priority", "id")
+    if section_id is not None:
+        query = query.filter(id=section_id)
+    sections = await query
+    items = await key_pool.get_status_snapshot(
+        sections,
+        default_tpm_limit=settings.DEFAULT_TPM_LIMIT,
+        default_rpm_limit=settings.DEFAULT_RPM_LIMIT,
+        default_cooldown_seconds=settings.TPM_COOLDOWN_SECONDS,
+    )
+    ready = sum(1 for i in items if i["is_active"] and i["status"] == "ready")
+    cooling = sum(1 for i in items if i["status"] == "cooling_down")
+    return KeyPoolSummaryResponse(
+        total_keys=len(items),
+        ready_keys=ready,
+        cooling_keys=cooling,
+        items=[KeySlotStatusResponse(**i) for i in items],
+    )
+
+
+@router.post("/keys/reset-cooldowns")
+async def reset_key_cooldowns(
+    section_id: int | None = None,
+    slot_id: str | None = None,
+) -> dict[str, int]:
+    """Manually clear active cooldowns for all keys, a section, or a single slot."""
+    cleared = await key_pool.reset_cooldowns(section_id=section_id, slot_id=slot_id)
+    return {"reset_count": cleared}
 
 
 # ---------------------------------------------------------------------------
@@ -194,7 +280,6 @@ async def get_stats():
     """Aggregate statistics including overall metrics and per-section breakdown."""
     conn = Tortoise.get_connection("default")
 
-    # Global summary
     global_query = """
         SELECT
             COUNT(id) AS total,
@@ -216,7 +301,6 @@ async def get_stats():
     prompt_tokens = int(row.get("prompt_tokens") or 0)
     comp_tokens = int(row.get("comp_tokens") or 0)
 
-    # Per-section summary
     sec_query = """
         SELECT
             section_id,

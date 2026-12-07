@@ -35,6 +35,39 @@ SCHEMA_ERROR_MARKERS = (
 )
 
 
+async def _sleep_interruptible(
+    seconds: float,
+    *events: asyncio.Event | None,
+) -> bool:
+    """Sleep up to `seconds`, returning False early if any stop/abort event is set."""
+    active_events = [ev for ev in events if ev is not None]
+    if any(ev.is_set() for ev in active_events):
+        return False
+    if seconds <= 0:
+        return True
+    if not active_events:
+        await asyncio.sleep(seconds)
+        return True
+
+    wait_tasks = [asyncio.create_task(ev.wait()) for ev in active_events]
+    sleep_task = asyncio.create_task(asyncio.sleep(seconds))
+    all_tasks = [*wait_tasks, sleep_task]
+    try:
+        done, pending = await asyncio.wait(
+            all_tasks,
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+        return not any(ev.is_set() for ev in active_events)
+    except Exception:
+        for task in all_tasks:
+            task.cancel()
+        raise
+
+
 class GlobalCooldown:
     """Shared async cooldown barrier so concurrent workers pause together on 429/503."""
 
@@ -42,13 +75,16 @@ class GlobalCooldown:
         self._lock = asyncio.Lock()
         self._cooldown_until: float = 0.0
 
-    async def wait_if_needed(self) -> None:
+    async def wait_if_needed(self, *stop_events: asyncio.Event | None) -> bool:
         while True:
+            if any(ev.is_set() for ev in stop_events if ev is not None):
+                return False
             now = time.monotonic()
             remaining = self._cooldown_until - now
             if remaining <= 0:
-                return
-            await asyncio.sleep(min(remaining, 5.0))
+                return True
+            if not await _sleep_interruptible(min(remaining, 5.0), *stop_events):
+                return False
 
     async def trigger(self, delay_seconds: float) -> None:
         if delay_seconds <= 0:
@@ -82,9 +118,13 @@ class SlidingWindowRateLimiter:
             _, toks = self._tok_events.popleft()
             self._tok_sum -= toks
 
-    async def acquire(self, estimated_tokens: int = 0) -> None:
+    async def acquire(
+        self,
+        estimated_tokens: int = 0,
+        *stop_events: asyncio.Event | None,
+    ) -> bool:
         if self.rpm_limit <= 0 and self.tpm_limit <= 0:
-            return
+            return not any(ev.is_set() for ev in stop_events if ev is not None)
 
         tok_cost = max(0, int(estimated_tokens))
         if self.tpm_limit > 0 and tok_cost > self.tpm_limit:
@@ -93,6 +133,9 @@ class SlidingWindowRateLimiter:
             tok_cost = self.tpm_limit
 
         while True:
+            if any(ev.is_set() for ev in stop_events if ev is not None):
+                return False
+
             wait_sec = 0.0
             async with self._lock:
                 now = time.monotonic()
@@ -122,9 +165,10 @@ class SlidingWindowRateLimiter:
                     if self.tpm_limit > 0 and tok_cost > 0:
                         self._tok_events.append((now, tok_cost))
                         self._tok_sum += tok_cost
-                    return
+                    return True
 
-            await asyncio.sleep(min(wait_sec, 5.0))
+            if not await _sleep_interruptible(min(wait_sec, 5.0), *stop_events):
+                return False
 
 
 class RequestBudget:
@@ -191,6 +235,18 @@ def classify_api_error(status_code: int, body_text: str) -> str:
         return "schema_unsupported"
 
     if status_code == 429:
+        try:
+            import json
+
+            parsed = json.loads(body_text or "{}")
+            err_obj = parsed.get("error") if isinstance(parsed, dict) else None
+            err_type = str(err_obj.get("type") or "").lower() if isinstance(err_obj, dict) else ""
+            if err_type in ("rate_limit_cooldown", "tpm_pacing_rate_limit"):
+                return "rate_limit"
+            if err_type == "daily_quota_exhausted":
+                return "daily_quota_exhausted"
+        except Exception:
+            pass
         if any(m in lowered for m in DAILY_QUOTA_MARKERS):
             return "daily_quota_exhausted"
         return "rate_limit"

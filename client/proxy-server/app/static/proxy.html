@@ -324,6 +324,11 @@
             color: #818cf8;
             border: 1px solid rgba(79, 70, 229, 0.25);
         }
+        .badge-warning {
+            background: var(--warning-bg);
+            color: var(--warning);
+            border: 1px solid rgba(245, 158, 11, 0.3);
+        }
         .badge-gray {
             background: var(--bg-tertiary);
             color: var(--text-secondary);
@@ -454,8 +459,22 @@
             box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.5), 0 8px 10px -6px rgba(0, 0, 0, 0.5);
         }
 
+        dialog:modal {
+            overscroll-behavior: contain;
+        }
+
         dialog::backdrop {
             background: rgba(0, 0, 0, 0.7);
+            overflow: hidden;
+            overscroll-behavior: contain;
+        }
+
+        input:focus-visible,
+        textarea:focus-visible,
+        select:focus-visible,
+        button:focus-visible {
+            outline: 2px solid var(--accent);
+            outline-offset: 2px;
         }
 
         .modal-header {
@@ -643,10 +662,10 @@
             <div class="toolbar">
                 <div class="toolbar-title">
                     <h2>Provider Sections</h2>
-                    <p>Configure upstream endpoints. Requests with model <code>general</code> rotate round-robin across active providers.</p>
+                    <p>Configure upstream endpoints. Paste one or multiple newline/comma-separated API keys per provider for TPM-aware rotation and automatic 429 cooldowns.</p>
                 </div>
                 <div class="btn-group">
-                    <button class="btn btn-primary" onclick="openAddSectionModal()">
+                    <button type="button" class="btn btn-primary" onclick="openAddSectionModal()">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                             <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
                         </svg>
@@ -663,9 +682,9 @@
                             <th>Name</th>
                             <th>Target Model</th>
                             <th>Base URL</th>
-                            <th>API Key</th>
+                            <th>API Keys</th>
                             <th>Priority</th>
-                            <th>Retries</th>
+                            <th>TPM / Cooldown</th>
                             <th>Timeout</th>
                             <th style="width: 175px;">Actions</th>
                         </tr>
@@ -674,6 +693,41 @@
                         <tr>
                             <td colspan="9" style="text-align: center; padding: 2rem; color: var(--text-muted);">
                                 Loading providers...
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+
+            <div class="toolbar" style="margin-top: 1.5rem;">
+                <div class="toolbar-title">
+                    <h2>Live Key Pool &amp; 429 Cooldowns</h2>
+                    <p id="key-pool-summary">Inspect per-key readiness, 60s token usage, and active TPM/RPD cooldown timers.</p>
+                </div>
+                <div class="btn-group">
+                    <button type="button" class="btn btn-outline btn-sm" onclick="resetAllCooldowns()">
+                        Reset All Cooldowns
+                    </button>
+                </div>
+            </div>
+
+            <div class="table-container">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Provider</th>
+                            <th>Key</th>
+                            <th>Status</th>
+                            <th>60s Window</th>
+                            <th>Total / 429s</th>
+                            <th>Last Error</th>
+                            <th style="width: 90px;">Action</th>
+                        </tr>
+                    </thead>
+                    <tbody id="keys-tbody">
+                        <tr>
+                            <td colspan="7" style="text-align: center; padding: 1.5rem; color: var(--text-muted);">
+                                Loading key pool...
                             </td>
                         </tr>
                     </tbody>
@@ -905,10 +959,10 @@
     </main>
 
     <!-- ── MODAL: Section Form ──────────────────────────────── -->
-    <dialog id="section-modal">
+    <dialog id="section-modal" aria-labelledby="modal-section-title">
         <div class="modal-header">
             <h3 id="modal-section-title">Add Provider Section</h3>
-            <button class="close-icon-btn" onclick="closeSectionModal()">
+            <button type="button" class="close-icon-btn" aria-label="Close modal" onclick="closeSectionModal()">
                 <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
                     <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
                 </svg>
@@ -919,40 +973,56 @@
 
             <div class="form-grid">
                 <div class="form-group">
-                    <label>Section Name (Unique ID)</label>
-                    <input type="text" id="sec-name" class="input mono" required placeholder="openai-primary">
+                    <label for="sec-name">Section Name (Unique ID)</label>
+                    <input type="text" id="sec-name" name="name" class="input mono" required autofocus autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="ai-studio-gemma4">
                 </div>
                 <div class="form-group">
-                    <label>Target Model</label>
-                    <input type="text" id="sec-model" class="input mono" required placeholder="gpt-4o">
+                    <label for="sec-model">Target Model</label>
+                    <input type="text" id="sec-model" name="model" class="input mono" required autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="gemma-4-26b-a4b-it">
                 </div>
 
                 <div class="form-group form-full">
-                    <label>Base URL</label>
-                    <input type="text" id="sec-base-url" class="input mono" required placeholder="https://api.openai.com or http://ibnsina-chat:8080">
+                    <label for="sec-base-url">Base URL</label>
+                    <input type="url" id="sec-base-url" name="base_url" class="input mono" required autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="https://generativelanguage.googleapis.com/v1beta/openai">
                 </div>
 
                 <div class="form-group form-full">
-                    <label>API Key</label>
-                    <input type="password" id="sec-api-key" class="input mono" placeholder="sk-... (or 'none' for local models)">
+                    <label for="sec-api-key">API Key(s) — one per line or comma-separated</label>
+                    <textarea id="sec-api-key" name="api_key" class="input mono" rows="4" autocorrect="off" autocapitalize="none" spellcheck="false" aria-describedby="sec-api-key-help" placeholder="AIzaSy... (paste multiple friends' keys here, one per line, or 'none' for local models)" style="width: 100%; resize: vertical;"></textarea>
+                    <span id="sec-api-key-help" style="font-size: 0.72rem; color: var(--text-muted);">Each key gets its own 60s TPM window and independent 429 cooldown timer.</span>
                 </div>
 
                 <div class="form-group">
-                    <label>Priority (lower = first)</label>
-                    <input type="number" id="sec-priority" class="input mono" value="0">
+                    <label for="sec-tpm-limit">TPM Limit / Key (60s, 0 = reactive)</label>
+                    <input type="number" id="sec-tpm-limit" name="tpm_limit" class="input mono" value="0" min="0" aria-describedby="sec-tpm-help">
+                    <span id="sec-tpm-help" style="font-size: 0.7rem; color: var(--text-muted);">Set e.g. 15500 for AI Studio 16K TPM.</span>
                 </div>
                 <div class="form-group">
-                    <label>Max Retries</label>
-                    <input type="number" id="sec-max-retries" class="input mono" value="3" min="0">
+                    <label for="sec-rpm-limit">RPM Limit / Key (60s, 0 = off)</label>
+                    <input type="number" id="sec-rpm-limit" name="rpm_limit" class="input mono" value="0" min="0">
                 </div>
 
                 <div class="form-group">
-                    <label>Timeout (seconds)</label>
-                    <input type="number" id="sec-timeout" class="input mono" value="60" min="1">
+                    <label for="sec-cooldown">429 Cooldown (seconds)</label>
+                    <input type="number" id="sec-cooldown" name="cooldown_seconds" class="input mono" value="60" min="1">
                 </div>
-                <div class="form-group" style="flex-direction: row; align-items: center; gap: 0.6rem; margin-top: 1.25rem;">
-                    <label class="toggle">
-                        <input type="checkbox" id="sec-is-active" checked>
+                <div class="form-group">
+                    <label for="sec-priority">Priority (lower = first)</label>
+                    <input type="number" id="sec-priority" name="priority" class="input mono" value="0">
+                </div>
+
+                <div class="form-group">
+                    <label for="sec-max-retries">Max Retries</label>
+                    <input type="number" id="sec-max-retries" name="max_retries" class="input mono" value="3" min="0">
+                </div>
+                <div class="form-group">
+                    <label for="sec-timeout">Timeout (seconds)</label>
+                    <input type="number" id="sec-timeout" name="timeout_seconds" class="input mono" value="120" min="1">
+                </div>
+
+                <div class="form-group form-full" style="flex-direction: row; align-items: center; gap: 0.6rem; margin-top: 0.25rem;">
+                    <label class="toggle" for="sec-is-active">
+                        <input type="checkbox" id="sec-is-active" name="is_active" checked>
                         <span class="toggle-track"></span>
                     </label>
                     <span style="font-size: 0.8rem; color: var(--text-secondary);">Active for routing</span>
@@ -1026,14 +1096,14 @@
             event.currentTarget.classList.add('active');
             document.getElementById(`tab-${tabId}`).classList.add('active');
 
-            if (tabId === 'sections') loadSections();
+            if (tabId === 'sections') { loadSections(); loadKeyPool(); }
             if (tabId === 'logs') loadLogs(1);
             if (tabId === 'stats') loadStats();
         }
 
         function refreshCurrentTab() {
             checkSystemHealth();
-            if (currentTab === 'sections') loadSections();
+            if (currentTab === 'sections') { loadSections(); loadKeyPool(); }
             if (currentTab === 'logs') loadLogs(currentPage);
             if (currentTab === 'stats') loadStats();
         }
@@ -1047,7 +1117,10 @@
                 const data = await res.json();
                 if (data.status === 'healthy') {
                     dot.className = 'dot active';
-                    text.textContent = `Online (${data.active_sections} active)`;
+                    const readyInfo = typeof data.ready_keys === 'number'
+                        ? ` · ${data.ready_keys}/${data.total_active_keys} keys ready`
+                        : '';
+                    text.textContent = `Online (${data.active_sections} active${readyInfo})`;
                 } else {
                     dot.className = 'dot inactive';
                     text.textContent = 'Database error';
@@ -1059,6 +1132,22 @@
         }
 
         // ── Sections ─────────────────────────────────────────────
+        function formatSectionKeysCell(s) {
+            const masks = Array.isArray(s.masked_keys) ? s.masked_keys : [];
+            if (!masks.length) {
+                if (s.api_key && s.api_key !== 'none') {
+                    return `1 key (••••${escapeHtml(s.api_key.slice(-4))})`;
+                }
+                return 'None';
+            }
+            if (masks.length === 1) {
+                return `1 key (${escapeHtml(masks[0])})`;
+            }
+            const preview = masks.slice(0, 2).map(escapeHtml).join(', ');
+            const extra = masks.length > 2 ? `, +${masks.length - 2}` : '';
+            return `${masks.length} keys (${preview}${extra})`;
+        }
+
         async function loadSections() {
             const tbody = document.getElementById('sections-tbody');
             try {
@@ -1079,7 +1168,10 @@
                     return;
                 }
 
-                tbody.innerHTML = sections.map(s => `
+                tbody.innerHTML = sections.map(s => {
+                    const tpmLabel = (s.tpm_limit && s.tpm_limit > 0) ? `${Number(s.tpm_limit).toLocaleString()} TPM` : 'Reactive';
+                    const cdLabel = `${s.cooldown_seconds || 60}s`;
+                    return `
                     <tr>
                         <td>
                             <label class="toggle">
@@ -1092,23 +1184,86 @@
                         <td><span class="mono" style="color:var(--text-secondary);">${escapeHtml(s.base_url)}</span></td>
                         <td>
                             <span class="mono" style="font-size:0.75rem; color:var(--text-muted);">
-                                ${s.api_key && s.api_key !== 'none' ? '••••' + escapeHtml(s.api_key.slice(-4)) : 'None'}
+                                ${formatSectionKeysCell(s)}
                             </span>
                         </td>
                         <td><span class="badge badge-gray mono">${s.priority}</span></td>
-                        <td><span class="mono">${s.max_retries}</span></td>
+                        <td><span class="mono" style="font-size:0.75rem;">${tpmLabel} / ${cdLabel}</span></td>
                         <td><span class="mono">${s.timeout_seconds}s</span></td>
                         <td>
                             <div class="btn-group">
-                                <button class="btn btn-outline btn-sm" onclick="cloneSection(${s.id})">Clone</button>
-                                <button class="btn btn-outline btn-sm" onclick="editSection(${s.id})">Edit</button>
-                                <button class="btn btn-danger btn-sm" onclick="deleteSection(${s.id})">Delete</button>
+                                <button type="button" class="btn btn-outline btn-sm" onclick="cloneSection(${s.id})">Clone</button>
+                                <button type="button" class="btn btn-outline btn-sm" onclick="editSection(${s.id})">Edit</button>
+                                <button type="button" class="btn btn-danger btn-sm" onclick="deleteSection(${s.id})">Delete</button>
                             </div>
                         </td>
                     </tr>
-                `).join('');
+                `;
+                }).join('');
             } catch (err) {
                 tbody.innerHTML = `<tr><td colspan="9" style="text-align:center; color:var(--danger); padding:2rem;">Failed to load providers: ${err.message}</td></tr>`;
+            }
+        }
+
+        async function loadKeyPool() {
+            const tbody = document.getElementById('keys-tbody');
+            const summaryEl = document.getElementById('key-pool-summary');
+            try {
+                const res = await fetch(`${BASE_PREFIX}/api/keys/status`);
+                if (!res.ok) return;
+                const data = await res.json();
+                summaryEl.textContent = `${data.total_keys} key(s) configured · ${data.ready_keys} ready · ${data.cooling_keys} cooling down`;
+
+                if (!data.items.length) {
+                    tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; padding: 1.5rem; color: var(--text-muted);">No API key slots configured yet.</td></tr>`;
+                    return;
+                }
+
+                tbody.innerHTML = data.items.map(k => {
+                    let badge = '<span class="badge badge-success">Ready</span>';
+                    if (!k.is_active) {
+                        badge = '<span class="badge badge-gray">Paused</span>';
+                    } else if (k.status === 'cooling_down') {
+                        badge = `<span class="badge badge-warning">Cooling ${k.cooldown_remaining_seconds}s (${escapeHtml(k.cooldown_reason || '429')})</span>`;
+                    }
+                    const tpmText = k.tpm_limit > 0
+                        ? `${Number(k.window_tokens_60s).toLocaleString()} / ${Number(k.tpm_limit).toLocaleString()} tok`
+                        : `${Number(k.window_tokens_60s).toLocaleString()} tok`;
+                    return `
+                        <tr>
+                            <td><strong>${escapeHtml(k.section_name)}</strong> <span class="mono" style="font-size:0.72rem; color:var(--text-muted);">(${escapeHtml(k.model)})</span></td>
+                            <td><span class="mono" style="font-size:0.75rem;">#${k.key_index}/${k.total_keys_in_section} ${escapeHtml(k.key_hint)}</span></td>
+                            <td>${badge}</td>
+                            <td><span class="mono" style="font-size:0.75rem;">${tpmText} · ${k.window_requests_60s} req</span></td>
+                            <td><span class="mono" style="font-size:0.75rem;">${k.total_requests} / <span style="color:var(--warning);">${k.total_429}</span></span></td>
+                            <td><span class="mono" style="font-size:0.72rem; color:var(--text-muted);">${escapeHtml((k.last_error || '-').slice(0, 70))}</span></td>
+                            <td>
+                                <button type="button" class="btn btn-outline btn-sm" onclick="resetSlotCooldown('${escapeHtml(k.slot_id)}')" ${k.status === 'ready' ? 'disabled' : ''}>Reset</button>
+                            </td>
+                        </tr>
+                    `;
+                }).join('');
+            } catch (err) {
+                tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; color:var(--danger); padding:1.5rem;">Failed to load key pool: ${err.message}</td></tr>`;
+            }
+        }
+
+        async function resetAllCooldowns() {
+            const res = await fetch(`${BASE_PREFIX}/api/keys/reset-cooldowns`, { method: 'POST' });
+            if (res.ok) {
+                const d = await res.json();
+                showToast(`Reset ${d.reset_count} key cooldown(s)`, 'success');
+                loadKeyPool();
+                checkSystemHealth();
+            }
+        }
+
+        async function resetSlotCooldown(slotId) {
+            const res = await fetch(`${BASE_PREFIX}/api/keys/reset-cooldowns?slot_id=${encodeURIComponent(slotId)}`, { method: 'POST' });
+            if (res.ok) {
+                showToast('Key cooldown cleared', 'success');
+                loadKeyPool();
+                checkSystemHealth();
             }
         }
 
@@ -1140,9 +1295,12 @@
             document.getElementById('modal-section-title').textContent = 'Add Provider Section';
             document.getElementById('section-form-id').value = '';
             document.getElementById('section-form').reset();
+            document.getElementById('sec-tpm-limit').value = '0';
+            document.getElementById('sec-rpm-limit').value = '0';
+            document.getElementById('sec-cooldown').value = '60';
             document.getElementById('sec-priority').value = '0';
             document.getElementById('sec-max-retries').value = '3';
-            document.getElementById('sec-timeout').value = '60';
+            document.getElementById('sec-timeout').value = '120';
             document.getElementById('sec-is-active').checked = true;
             document.getElementById('section-modal').showModal();
         }
@@ -1160,6 +1318,9 @@
             document.getElementById('sec-model').value = s.model;
             document.getElementById('sec-base-url').value = s.base_url;
             document.getElementById('sec-api-key').value = s.api_key;
+            document.getElementById('sec-tpm-limit').value = s.tpm_limit ?? 0;
+            document.getElementById('sec-rpm-limit').value = s.rpm_limit ?? 0;
+            document.getElementById('sec-cooldown').value = s.cooldown_seconds ?? 60;
             document.getElementById('sec-priority').value = s.priority;
             document.getElementById('sec-max-retries').value = s.max_retries;
             document.getElementById('sec-timeout').value = s.timeout_seconds;
@@ -1176,6 +1337,9 @@
             document.getElementById('sec-model').value = s.model;
             document.getElementById('sec-base-url').value = s.base_url;
             document.getElementById('sec-api-key').value = s.api_key;
+            document.getElementById('sec-tpm-limit').value = s.tpm_limit ?? 0;
+            document.getElementById('sec-rpm-limit').value = s.rpm_limit ?? 0;
+            document.getElementById('sec-cooldown').value = s.cooldown_seconds ?? 60;
             document.getElementById('sec-priority').value = s.priority;
             document.getElementById('sec-max-retries').value = s.max_retries;
             document.getElementById('sec-timeout').value = s.timeout_seconds;
@@ -1186,20 +1350,32 @@
         async function handleSectionSubmit(event) {
             event.preventDefault();
             const id = document.getElementById('section-form-id').value;
+            const saveBtn = document.getElementById('btn-save-section');
+            const parsedPriority = parseInt(document.getElementById('sec-priority').value, 10);
+            const parsedRetries = parseInt(document.getElementById('sec-max-retries').value, 10);
+            const parsedTimeout = parseInt(document.getElementById('sec-timeout').value, 10);
+            const parsedTpm = parseInt(document.getElementById('sec-tpm-limit').value, 10);
+            const parsedRpm = parseInt(document.getElementById('sec-rpm-limit').value, 10);
+            const parsedCooldown = parseInt(document.getElementById('sec-cooldown').value, 10);
+
             const payload = {
                 name: document.getElementById('sec-name').value.trim(),
                 model: document.getElementById('sec-model').value.trim(),
                 base_url: document.getElementById('sec-base-url').value.trim(),
                 api_key: document.getElementById('sec-api-key').value.trim() || 'none',
-                priority: parseInt(document.getElementById('sec-priority').value, 10) || 0,
-                max_retries: parseInt(document.getElementById('sec-max-retries').value, 10) || 3,
-                timeout_seconds: parseInt(document.getElementById('sec-timeout').value, 10) || 60,
+                tpm_limit: Number.isFinite(parsedTpm) && parsedTpm >= 0 ? parsedTpm : 0,
+                rpm_limit: Number.isFinite(parsedRpm) && parsedRpm >= 0 ? parsedRpm : 0,
+                cooldown_seconds: Number.isFinite(parsedCooldown) && parsedCooldown >= 1 ? parsedCooldown : 60,
+                priority: Number.isFinite(parsedPriority) ? parsedPriority : 0,
+                max_retries: Number.isFinite(parsedRetries) && parsedRetries >= 0 ? parsedRetries : 3,
+                timeout_seconds: Number.isFinite(parsedTimeout) && parsedTimeout >= 1 ? parsedTimeout : 120,
                 is_active: document.getElementById('sec-is-active').checked
             };
 
             const url = id ? `${BASE_PREFIX}/api/sections/${id}` : `${BASE_PREFIX}/api/sections`;
             const method = id ? 'PUT' : 'POST';
 
+            saveBtn.disabled = true;
             try {
                 const res = await fetch(url, {
                     method: method,
@@ -1211,12 +1387,15 @@
                     showToast(id ? 'Provider updated successfully' : 'Provider created successfully', 'success');
                     closeSectionModal();
                     loadSections();
+                    loadKeyPool();
                     checkSystemHealth();
                 } else {
                     showToast(data.detail || 'Failed to save provider', 'error');
                 }
             } catch (err) {
                 showToast(`Network error: ${err.message}`, 'error');
+            } finally {
+                saveBtn.disabled = false;
             }
         }
 
@@ -1229,6 +1408,7 @@
                 if (res.ok) {
                     showToast('Provider deleted', 'success');
                     loadSections();
+                    loadKeyPool();
                     checkSystemHealth();
                 } else {
                     showToast('Failed to delete provider', 'error');
@@ -1298,7 +1478,7 @@
                                     ${escapeHtml(log.request_model || 'auto')} &rarr; <strong>${escapeHtml(log.resolved_model || '-')}</strong>
                                 </span>
                             </td>
-                            <td><strong>${escapeHtml(log.section_name || 'N/A')}</strong></td>
+                            <td><strong>${escapeHtml(log.section_name || 'N/A')}</strong>${log.key_hint ? ` <span class="mono" style="font-size:0.72rem; color:var(--text-muted);">(${escapeHtml(log.key_hint)})</span>` : ''}</td>
                             <td><span class="mono">${log.status_code || '-'}</span></td>
                             <td><span class="mono">${log.latency_ms !== null ? log.latency_ms + 'ms' : '-'}</span></td>
                             <td><span class="mono">${tokens > 0 ? tokens : '-'}</span></td>
@@ -1325,7 +1505,7 @@
             metaContainer.innerHTML = `
                 <div style="background:var(--bg-tertiary); padding:0.5rem; border-radius:4px;"><span style="color:var(--text-muted)">Request ID:</span> <span class="mono">${log.request_id}</span></div>
                 <div style="background:var(--bg-tertiary); padding:0.5rem; border-radius:4px;"><span style="color:var(--text-muted)">Endpoint:</span> <span class="mono">${log.endpoint}</span></div>
-                <div style="background:var(--bg-tertiary); padding:0.5rem; border-radius:4px;"><span style="color:var(--text-muted)">Provider:</span> ${escapeHtml(log.section_name || '-')} (${escapeHtml(log.resolved_model || '-')})</div>
+                <div style="background:var(--bg-tertiary); padding:0.5rem; border-radius:4px;"><span style="color:var(--text-muted)">Provider:</span> ${escapeHtml(log.section_name || '-')}${log.key_hint ? ` (${escapeHtml(log.key_hint)})` : ''} (${escapeHtml(log.resolved_model || '-')})</div>
                 <div style="background:var(--bg-tertiary); padding:0.5rem; border-radius:4px;"><span style="color:var(--text-muted)">Latency / Status:</span> <span class="mono">${log.latency_ms || 0}ms &bull; HTTP ${log.status_code || '-'}</span></div>
                 <div style="background:var(--bg-tertiary); padding:0.5rem; border-radius:4px;"><span style="color:var(--text-muted)">Tokens:</span> <span class="mono">${log.tokens_prompt || 0} in / ${log.tokens_completion || 0} out</span></div>
                 <div style="background:var(--bg-tertiary); padding:0.5rem; border-radius:4px;"><span style="color:var(--text-muted)">Timestamp:</span> <span class="mono">${log.created_at}</span></div>
@@ -1489,6 +1669,7 @@
         document.addEventListener('DOMContentLoaded', () => {
             checkSystemHealth();
             loadSections();
+            loadKeyPool();
         });
     </script>
 </body>

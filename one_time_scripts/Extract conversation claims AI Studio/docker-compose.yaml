@@ -54,25 +54,25 @@ services:
       parsbert-ner:
         condition: service_healthy
     environment:
-      # Google AI Studio / OpenAI-compatible endpoint
+      # LLM endpoint (defaults to internal llm-proxy for multi-key rotation & 429 cooldowns)
       GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
-      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
-      OPENAI_API_URL: "${OPENAI_API_URL:-https://generativelanguage.googleapis.com/v1beta/openai/chat/completions}"
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-proxy}"
+      OPENAI_API_URL: "${OPENAI_API_URL:-http://llm-proxy:8000/v1/chat/completions}"
       OPENAI_MODEL: "${OPENAI_MODEL:-gemma-4-26b-a4b-it}"
       OPENAI_AUTH_HEADER: "${OPENAI_AUTH_HEADER:-bearer}"
       EXTRACTION_REASONING_EFFORT: "${EXTRACTION_REASONING_EFFORT:-}"
 
-      # Concurrency, Rate Limits & Daily Quota (~14k RPD on AI Studio)
+      # Concurrency, Rate Limits & Quota
       EXTRACTION_CONCURRENCY: "${EXTRACTION_CONCURRENCY:-16}"
       EXTRACTION_BATCH_SIZE: "${EXTRACTION_BATCH_SIZE:-50}"
       EXTRACTION_RPM_LIMIT: "${EXTRACTION_RPM_LIMIT:-0}"
       EXTRACTION_TPM_LIMIT: "${EXTRACTION_TPM_LIMIT:-0}"
-      EXTRACTION_MAX_REQUESTS: "${EXTRACTION_MAX_REQUESTS:-14000}"
+      EXTRACTION_MAX_REQUESTS: "${EXTRACTION_MAX_REQUESTS:-0}"
       EXTRACTION_SLEEP_ON_QUOTA_SECONDS: "${EXTRACTION_SLEEP_ON_QUOTA_SECONDS:-0}"
       EXTRACTION_TEMPERATURE: "${EXTRACTION_TEMPERATURE:-0.1}"
       EXTRACTION_MAX_TOKENS: "${EXTRACTION_MAX_TOKENS:-4096}"
       EXTRACTION_RESPONSE_FORMAT: "${EXTRACTION_RESPONSE_FORMAT:-auto}"
-      EXTRACTION_TIMEOUT: "${EXTRACTION_TIMEOUT:-120}"
+      EXTRACTION_TIMEOUT: "${EXTRACTION_TIMEOUT:-180}"
 
       # Context Window Guard & Top-N Entity Retrieval
       EXTRACTION_MAX_CONTEXT_WINDOW: "${EXTRACTION_MAX_CONTEXT_WINDOW:-32768}"
@@ -93,7 +93,7 @@ services:
       EXTRACTION_CHECKPOINT_FILE: "/app/state/extraction_checkpoint.json"
       EXTRACTION_JOURNAL_FILE: "/app/state/extraction_journal.jsonl"
       ENTITY_EMBED_CACHE_FILE: "/app/state/entity_embeddings_cache.npz"
-      EXTRACTION_CHECKPOINT_EVERY: "${EXTRACTION_CHECKPOINT_EVERY:-1}"
+      EXTRACTION_CHECKPOINT_EVERY: "${EXTRACTION_CHECKPOINT_EVERY:-25}"
     volumes:
       - extractor_state:/app/state
     networks:

@@ -112,10 +112,10 @@ _load_default_env_files(_preparse_env_file())
 # Configuration (CLI Flags > Env / .env > Defaults)
 # ============================================================
 
-DEFAULT_AI_STUDIO_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+DEFAULT_PROXY_URL = "http://llm-proxy:8000/v1/chat/completions"
 API_URL = os.getenv(
     "OPENAI_API_URL",
-    os.getenv("OPENAI_BASE_URL", DEFAULT_AI_STUDIO_URL),
+    os.getenv("OPENAI_BASE_URL", DEFAULT_PROXY_URL),
 )
 API_KEY = os.getenv("GEMINI_API_KEY", "") or os.getenv("OPENAI_API_KEY", "")
 MODEL = os.getenv("OPENAI_MODEL", "gemma-4-26b-a4b-it")
@@ -130,7 +130,7 @@ DEFAULT_RESPONSE_FORMAT = os.getenv("EXTRACTION_RESPONSE_FORMAT", "auto")
 
 DEFAULT_RPM_LIMIT = int(os.getenv("EXTRACTION_RPM_LIMIT", "0"))
 DEFAULT_TPM_LIMIT = int(os.getenv("EXTRACTION_TPM_LIMIT", "0"))
-DEFAULT_MAX_REQUESTS = int(os.getenv("EXTRACTION_MAX_REQUESTS", "14000"))
+DEFAULT_MAX_REQUESTS = int(os.getenv("EXTRACTION_MAX_REQUESTS", "0"))
 DEFAULT_SLEEP_ON_QUOTA_SECONDS = int(os.getenv("EXTRACTION_SLEEP_ON_QUOTA_SECONDS", "0"))
 
 _ENV_MAX_CONTEXT = os.getenv("EXTRACTION_MAX_CONTEXT_WINDOW", "32768").strip()
@@ -168,11 +168,11 @@ DEFAULT_EMBED_CACHE_FILE = os.getenv(
     "ENTITY_EMBED_CACHE_FILE",
     str(STATE_DIR / "entity_embeddings_cache.npz"),
 )
-DEFAULT_CHECKPOINT_EVERY = int(os.getenv("EXTRACTION_CHECKPOINT_EVERY", "1"))
+DEFAULT_CHECKPOINT_EVERY = int(os.getenv("EXTRACTION_CHECKPOINT_EVERY", "25"))
 
-REQUEST_TIMEOUT = int(os.getenv("EXTRACTION_TIMEOUT", "120"))
+REQUEST_TIMEOUT = int(os.getenv("EXTRACTION_TIMEOUT", "180"))
 MAX_API_RETRIES = int(os.getenv("EXTRACTION_MAX_RETRIES", "3"))
-RATE_LIMIT_MAX_RETRIES = int(os.getenv("EXTRACTION_RATE_LIMIT_RETRIES", "6"))
+RATE_LIMIT_MAX_RETRIES = int(os.getenv("EXTRACTION_RATE_LIMIT_RETRIES", "10"))
 RETRY_DELAY = float(os.getenv("EXTRACTION_RETRY_DELAY", "2.0"))
 PROGRESS_EVERY = 25
 PRINT_API_ERRORS = True
@@ -1519,6 +1519,8 @@ class PipelineContext:
     budget: RequestBudget
     response_format_state: ResponseFormatState
     quota_exhausted_event: asyncio.Event
+    stop_event: asyncio.Event
+    concurrency: int
     temperature: float
     max_tokens: int
     reasoning_effort: str
@@ -1533,7 +1535,8 @@ class PipelineContext:
         async with self.consecutive_429_lock:
             self.consecutive_429 = 0
 
-    async def note_rate_limit_failure(self, threshold: int = 10) -> bool:
+    async def note_rate_limit_failure(self) -> bool:
+        threshold = min(10, max(2, self.concurrency))
         async with self.consecutive_429_lock:
             self.consecutive_429 += 1
             return self.consecutive_429 >= threshold
@@ -1571,7 +1574,7 @@ async def process_conversation(
             )
         return "skipped", skip_stats
 
-    if ctx.quota_exhausted_event.is_set():
+    if ctx.stop_event.is_set() or ctx.quota_exhausted_event.is_set():
         return "rate_limited", zero_stats
 
     # Stage 1: Top-N entity retrieval (ParsBERT NER + RapidFuzz + Diba-Embed)
@@ -1590,7 +1593,7 @@ async def process_conversation(
     force_json_object_for_this_conv = False
 
     while True:
-        if ctx.quota_exhausted_event.is_set():
+        if ctx.stop_event.is_set() or ctx.quota_exhausted_event.is_set():
             return "rate_limited", zero_stats
 
         rf_mode = (
@@ -1647,8 +1650,7 @@ async def process_conversation(
                 )
             return "deferred", defer_stats
 
-        await ctx.cooldown.wait_if_needed()
-        if ctx.quota_exhausted_event.is_set():
+        if not await ctx.cooldown.wait_if_needed(ctx.stop_event, ctx.quota_exhausted_event):
             return "rate_limited", zero_stats
 
         if not await ctx.budget.try_consume():
@@ -1659,7 +1661,12 @@ async def process_conversation(
             ctx.quota_exhausted_event.set()
             return "rate_limited", zero_stats
 
-        await ctx.rate_limiter.acquire(estimated_tokens + (ctx.max_tokens // 4))
+        if not await ctx.rate_limiter.acquire(
+            estimated_tokens + (ctx.max_tokens // 4),
+            ctx.stop_event,
+            ctx.quota_exhausted_event,
+        ):
+            return "rate_limited", zero_stats
 
         extraction, err_type, last_error, retry_after = await call_llm_extract(
             session=ctx.llm_session,
@@ -1776,7 +1783,13 @@ async def process_conversation(
         turn_to_message_id=turn_to_message_id,
     )
     if created_entities:
-        await ctx.vector_index.add_entities(created_entities, ctx.embed_client)
+        try:
+            await ctx.vector_index.add_entities(created_entities, ctx.embed_client)
+        except Exception as exc:
+            print(
+                f"[WARNING] Failed to vectorize {len(created_entities)} new entity(s) "
+                f"after DB commit for conversation={conv_id}: {exc}"
+            )
 
     stats["skipped"] = 0
     stats["deferred"] = 0
@@ -1875,12 +1888,11 @@ async def main(args: argparse.Namespace) -> None:
             "GEMINI_API_KEY / OPENAI_API_KEY is empty. Set GEMINI_API_KEY in .env or pass --api-key."
         )
 
-    stop_requested = False
+    stop_event = asyncio.Event()
 
     def _request_stop(signum: int, _frame: Any) -> None:
-        nonlocal stop_requested
-        if not stop_requested:
-            stop_requested = True
+        if not stop_event.is_set():
+            stop_event.set()
             print(
                 f"\n[SIGNAL {signum}] Graceful shutdown requested; "
                 "finishing active requests and flushing state..."
@@ -1967,6 +1979,8 @@ async def main(args: argparse.Namespace) -> None:
             budget=budget,
             response_format_state=response_format_state,
             quota_exhausted_event=quota_exhausted_event,
+            stop_event=stop_event,
+            concurrency=args.concurrency,
             temperature=args.temperature,
             max_tokens=args.max_tokens,
             reasoning_effort=args.reasoning_effort,
@@ -2011,10 +2025,15 @@ async def main(args: argparse.Namespace) -> None:
         skip_existing = not args.reprocess and not target_ids
 
         try:
-            while not stop_requested:
+            while not stop_event.is_set():
                 quota_exhausted_event.clear()
                 await budget.reset()
                 ctx.consecutive_429 = 0
+
+                if not args.reprocess and args.retry_failed:
+                    target_ids = await progress.get_failed_ids()
+                    if not target_ids:
+                        break
 
                 last_conv_id = args.start_after_id
                 remaining = args.limit
@@ -2027,7 +2046,7 @@ async def main(args: argparse.Namespace) -> None:
                 async def producer() -> None:
                     nonlocal last_conv_id, remaining, all_done
                     try:
-                        while not stop_requested and not quota_exhausted_event.is_set():
+                        while not stop_event.is_set() and not quota_exhausted_event.is_set():
                             if remaining is not None and remaining <= 0:
                                 break
                             batch = await fetch_conversation_batch(
@@ -2055,7 +2074,7 @@ async def main(args: argparse.Namespace) -> None:
                                 remaining -= len(batch)
 
                             for conv in batch:
-                                if stop_requested or quota_exhausted_event.is_set():
+                                if stop_event.is_set() or quota_exhausted_event.is_set():
                                     break
                                 await queue.put(conv)
                     finally:
@@ -2069,9 +2088,27 @@ async def main(args: argparse.Namespace) -> None:
                         try:
                             if conv is None:
                                 return
-                            if stop_requested or quota_exhausted_event.is_set():
+                            if stop_event.is_set() or quota_exhausted_event.is_set():
                                 continue
-                            status, stats = await process_conversation(ctx, conv)
+                            try:
+                                status, stats = await process_conversation(ctx, conv)
+                            except Exception as exc:
+                                cid = int(conv["conversation_id"])
+                                err_msg = f"Unhandled worker exception: {type(exc).__name__}: {exc}"
+                                print(f"[ERROR] conversation={cid} | {err_msg}")
+                                status = "failed"
+                                stats = {}
+                                if not ctx.dry_run:
+                                    try:
+                                        await progress.record_outcome(
+                                            conversation_id=cid,
+                                            status="failed",
+                                            stats={},
+                                            error=err_msg,
+                                        )
+                                    except Exception as rec_exc:
+                                        print(f"[WARNING] Failed to record outcome for {cid}: {rec_exc}")
+
                             async with results_lock:
                                 if status == "completed":
                                     run_totals["succeeded"] += 1
@@ -2115,9 +2152,18 @@ async def main(args: argparse.Namespace) -> None:
 
                 prod_task = asyncio.create_task(producer())
                 worker_tasks = [asyncio.create_task(worker()) for _ in range(args.concurrency)]
-                await asyncio.gather(prod_task, *worker_tasks)
+                all_tasks = [prod_task, *worker_tasks]
+                try:
+                    await asyncio.gather(*all_tasks)
+                except Exception:
+                    stop_event.set()
+                    for t in all_tasks:
+                        if not t.done():
+                            t.cancel()
+                    await asyncio.gather(*all_tasks, return_exceptions=True)
+                    raise
 
-                if not quota_exhausted_event.is_set() or all_done or stop_requested:
+                if not quota_exhausted_event.is_set() or all_done or stop_event.is_set():
                     break
 
                 if args.sleep_on_quota_seconds > 0:
@@ -2128,11 +2174,13 @@ async def main(args: argparse.Namespace) -> None:
                         f"[QUOTA] Daily limit/budget reached; sleeping {args.sleep_on_quota_seconds}s "
                         "before resuming..."
                     )
-                    slept = 0
-                    while slept < args.sleep_on_quota_seconds and not stop_requested:
-                        step = min(5, args.sleep_on_quota_seconds - slept)
-                        await asyncio.sleep(step)
-                        slept += step
+                    try:
+                        await asyncio.wait_for(
+                            stop_event.wait(),
+                            timeout=float(args.sleep_on_quota_seconds),
+                        )
+                    except asyncio.TimeoutError:
+                        pass
                     continue
                 else:
                     break
@@ -2146,7 +2194,7 @@ async def main(args: argparse.Namespace) -> None:
                 print(f"[STATE] Flushed {progress.description}")
 
     print("\n========================================")
-    print("Done" + (" (stopped early)" if stop_requested else ""))
+    print("Done" + (" (stopped early)" if stop_event.is_set() else ""))
     print(f"Run succeeded conversations:   {run_totals['succeeded']}")
     print(f"Run skipped (empty/short):     {run_totals['skipped']}")
     print(f"Run deferred (over context):   {run_totals['deferred']}")

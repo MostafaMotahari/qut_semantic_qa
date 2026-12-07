@@ -318,9 +318,20 @@ class EntityVectorIndex:
         tmp_path = self.cache_path.with_name(f".{self.cache_path.name}.{os.getpid()}.tmp.npz")
         ids_arr = np.asarray([int(e["id"]) for e in self.entities], dtype=np.int64)
         hashes_arr = np.asarray(self.doc_hashes)
-        np.savez(tmp_path, ids=ids_arr, hashes=hashes_arr, vectors=self.matrix)
-        os.replace(tmp_path, self.cache_path)
-        self._dirty_adds = 0
+        try:
+            with open(tmp_path, "wb") as fh:
+                np.savez(fh, ids=ids_arr, hashes=hashes_arr, vectors=self.matrix)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_path, self.cache_path)
+            self._dirty_adds = 0
+        except Exception:
+            if tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
+            raise
 
     async def initialize(
         self,

@@ -22,10 +22,35 @@ services:
     networks:
       - infra
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      test: ["CMD-SHELL", "pg_isready -U postgres -d datasets"]
       interval: 10s
       timeout: 5s
       retries: 5
+
+  # ── Aerich Database Migrations (one-time) ─────────────────────────────────
+  # Runs `aerich upgrade` once against the `datasets` Postgres database
+  # after Postgres becomes healthy, then exits (restart: "no").
+  # Re-run manually anytime with:
+  #   docker compose run --rm aerich-upgrade
+
+  aerich-upgrade:
+    build:
+      context: .
+      dockerfile: Dockerfile.aerich
+    container_name: aerich-upgrade
+    restart: "no"
+    environment:
+      DATABASE_URL: "postgresql://postgres:postgres@postgres:5432/datasets"
+    volumes:
+      - ./database.py:/app/database.py:ro
+      - ./pyproject.toml:/app/pyproject.toml:ro
+      - ./src:/app/src:ro
+      - ./migrations:/app/migrations:ro
+    networks:
+      - infra
+    depends_on:
+      postgres:
+        condition: service_healthy
 
   redis:
     image: redis:7-alpine

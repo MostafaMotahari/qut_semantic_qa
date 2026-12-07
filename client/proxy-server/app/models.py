@@ -3,7 +3,7 @@ from tortoise.models import Model
 
 
 class ProviderSection(Model):
-    """Represents a configured LLM provider endpoint (e.g. OpenAI GPT-4, Groq, local IbnSina)."""
+    """Represents a configured LLM provider endpoint (supporting one or multiple API keys)."""
 
     id = fields.IntField(primary_key=True)
     name = fields.CharField(max_length=255, unique=True, index=True)
@@ -13,7 +13,10 @@ class ProviderSection(Model):
     is_active = fields.BooleanField(default=True)
     priority = fields.IntField(default=0)
     max_retries = fields.IntField(default=3)
-    timeout_seconds = fields.IntField(default=60)
+    timeout_seconds = fields.IntField(default=120)
+    tpm_limit = fields.IntField(default=0)
+    rpm_limit = fields.IntField(default=0)
+    cooldown_seconds = fields.IntField(default=60)
     created_at = fields.DatetimeField(auto_now_add=True)
     updated_at = fields.DatetimeField(auto_now=True)
 
@@ -22,12 +25,13 @@ class ProviderSection(Model):
 
 
 class ProxyLog(Model):
-    """Log entry for a single proxy attempt against a provider section."""
+    """Log entry for a single proxy attempt against a provider section and key slot."""
 
     id = fields.IntField(primary_key=True)
     request_id = fields.UUIDField(index=True)
     section_id = fields.IntField(null=True)
     section_name = fields.CharField(max_length=255, null=True)
+    key_hint = fields.CharField(max_length=32, null=True)
     endpoint = fields.CharField(max_length=255)
     request_model = fields.CharField(max_length=255, null=True)
     resolved_model = fields.CharField(max_length=255, null=True)

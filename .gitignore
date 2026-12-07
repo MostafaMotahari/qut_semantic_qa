@@ -47,6 +47,10 @@ llama.cpp/
 *.deb
 *.rpm
 
+# ── Compressed Archives ──────────────────────────────────────────────────────
+*.gz
+*.tgz
+
 # ── Environments, Secrets & Credentials ──────────────────────────────────────
 .env
 .env.*
