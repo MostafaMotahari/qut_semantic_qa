@@ -44,7 +44,7 @@ async def lifespan(app: FastAPI):
     """Initialize Tortoise ORM connection and database tables on startup."""
     logger.info("Initializing Tortoise ORM and database tables...")
     try:
-        await Tortoise.init(config=TORTOISE_ORM)
+        await Tortoise.init(config=TORTOISE_ORM, _enable_global_fallback=True)
         await Tortoise.generate_schemas()
         await _ensure_schema_columns()
         logger.info("Tortoise ORM connected and schemas verified.")
