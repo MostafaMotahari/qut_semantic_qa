@@ -1,6 +1,6 @@
 """
-Multi-key pooling, 60-second sliding TPM/RPM pacing, error classification, and
-per-key cooldown management for `llm-proxy`.
+Multi-key pooling, provider-separated sticky/balanced HTTP proxy assignment,
+60-second sliding TPM/RPM pacing, error classification, and cooldown management.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ import math
 import re
 import time
 from typing import Any, Mapping
+from urllib.parse import urlparse
 
 DAILY_QUOTA_MARKERS = (
     "perday",
@@ -21,10 +22,9 @@ DAILY_QUOTA_MARKERS = (
     "requests per day",
     "daily limit",
     "daily quota",
-    "rpd",
     "generaterequestsperday",
-    "generate_content_free_tier_requests",
 )
+_RPD_WORD_RE = re.compile(r"\brpd\b")
 
 AUTH_KEY_ERROR_MARKERS = (
     "api_key_invalid",
@@ -63,6 +63,35 @@ def parse_api_keys(raw_api_key: str | None) -> list[str]:
     return keys if keys else [""]
 
 
+def parse_proxy_urls(raw_proxies: str | None) -> list[str]:
+    """
+    Parse HTTP proxy URLs (`http://user:pass@ip:port` or `http://ip:port`) one per line.
+
+    Deduplicates while preserving order. Normalizes bare `user:pass@ip:port` or `ip:port`
+    entries without scheme to `http://...`.
+    """
+    raw = (raw_proxies or "").strip()
+    if not raw or raw.lower() in ("none", "null"):
+        return []
+
+    proxies: list[str] = []
+    seen: set[str] = set()
+    for part in _KEY_SPLIT_RE.split(raw):
+        cleaned = part.strip()
+        if not cleaned or cleaned.lower() in ("none", "null"):
+            continue
+        if "://" not in cleaned:
+            cleaned = f"http://{cleaned}"
+        parsed = urlparse(cleaned)
+        if not parsed.hostname or not parsed.port:
+            continue
+        if cleaned not in seen:
+            seen.add(cleaned)
+            proxies.append(cleaned)
+
+    return proxies
+
+
 def mask_api_key(api_key: str | None) -> str:
     """Return a non-sensitive ASCII masked suffix safe for HTTP headers, logs, and UI."""
     cleaned = (api_key or "").strip()
@@ -73,6 +102,18 @@ def mask_api_key(api_key: str | None) -> str:
     return f"...{cleaned[-4:]}"
 
 
+def mask_proxy_url(proxy_url: str | None) -> str:
+    """Return a non-sensitive ASCII proxy host:port label without credentials."""
+    cleaned = (proxy_url or "").strip()
+    if not cleaned:
+        return "direct"
+    parsed = urlparse(cleaned if "://" in cleaned else f"http://{cleaned}")
+    scheme = parsed.scheme or "http"
+    host = parsed.hostname or "unknown"
+    port = f":{parsed.port}" if parsed.port else ""
+    return f"{scheme}://{host}{port}"
+
+
 def make_slot_id(section_id: int, api_key: str) -> str:
     """Stable identifier for a `(section_id, api_key)` slot across config edits."""
     cleaned = api_key.strip()
@@ -80,6 +121,12 @@ def make_slot_id(section_id: int, api_key: str) -> str:
         return f"{section_id}:none"
     digest = hashlib.sha256(cleaned.encode("utf-8")).hexdigest()[:12]
     return f"{section_id}:{digest}"
+
+
+def make_proxy_id(section_id: int, proxy_url: str) -> str:
+    """Stable identifier for a `(section_id, proxy_url)` entry."""
+    digest = hashlib.sha256(proxy_url.strip().encode("utf-8")).hexdigest()[:12]
+    return f"{section_id}:proxy:{digest}"
 
 
 def estimate_text_tokens(text: str) -> int:
@@ -139,16 +186,15 @@ def classify_upstream_error(
 ) -> tuple[str, float, bool]:
     """
     Classify an upstream failure into `(error_kind, cooldown_seconds, should_failover)`.
-
-    `should_failover=False` means the caller sent a bad payload (e.g. schema/context 400)
-    that would fail identically on every key, so we return it immediately without
-    poisoning keys or wasting quota across other keys.
     """
     lowered = (body_text or "").lower()
     retry_after = parse_retry_after(headers)
 
     if status_code == 429:
-        if any(marker in lowered for marker in DAILY_QUOTA_MARKERS):
+        is_daily = any(marker in lowered for marker in DAILY_QUOTA_MARKERS) or bool(
+            _RPD_WORD_RE.search(lowered)
+        )
+        if is_daily:
             return "rpd_quota_exhausted", float(max(rpd_cooldown, int(retry_after or 0))), True
         if retry_after is not None:
             return "tpm_rate_limit", retry_after, True
@@ -182,6 +228,34 @@ class KeySlot:
     tpm_limit: int
     rpm_limit: int
     base_cooldown_seconds: int
+    proxy_urls: list[str] = field(default_factory=list)
+    active_slot_ids: list[str] = field(default_factory=list)
+
+
+@dataclass
+class ProxySlot:
+    proxy_id: str
+    section_id: int
+    proxy_url: str
+    proxy_hint: str
+
+
+@dataclass
+class ProxyRuntimeState:
+    proxy_id: str
+    section_id: int
+    proxy_url: str
+    proxy_hint: str
+    assigned_owners: set[str] = field(default_factory=set)
+    confirmed_owners: set[str] = field(default_factory=set)
+    total_uses: int = 0
+    total_success: int = 0
+    total_failures: int = 0
+    cooldown_until: float = 0.0
+    last_error: str | None = None
+
+    def is_cooling(self, now: float) -> bool:
+        return self.cooldown_until > now
 
 
 @dataclass
@@ -248,11 +322,16 @@ class SelectionResult:
 
 
 class KeyPoolManager:
-    """Async-safe per-key cooldown, sliding 60s TPM/RPM pacing, and rotation pool."""
+    """
+    Async-safe per-key cooldown, sliding 60s TPM/RPM pacing, and sticky/balanced
+    per-section HTTP proxy rotation pool.
+    """
 
     def __init__(self) -> None:
         self._lock = asyncio.Lock()
         self._states: dict[str, KeyRuntimeState] = {}
+        self._proxy_states: dict[str, ProxyRuntimeState] = {}
+        self._slot_to_proxy: dict[str, str] = {}  # slot_id -> proxy_id
         self._rr_counter: int = 0
 
     def expand_section_slots(
@@ -266,6 +345,7 @@ class KeyPoolManager:
         slots: list[KeySlot] = []
         for sec in sections:
             keys = parse_api_keys(getattr(sec, "api_key", ""))
+            proxies = parse_proxy_urls(getattr(sec, "proxy_urls", ""))
             sec_tpm = int(getattr(sec, "tpm_limit", 0) or 0)
             sec_rpm = int(getattr(sec, "rpm_limit", 0) or 0)
             sec_cd = int(getattr(sec, "cooldown_seconds", 0) or 0)
@@ -273,9 +353,10 @@ class KeyPoolManager:
             eff_rpm = sec_rpm if sec_rpm > 0 else max(0, int(default_rpm_limit))
             eff_cd = sec_cd if sec_cd > 0 else max(1, int(default_cooldown_seconds))
             total_keys = len(keys)
+            active_slot_ids = [make_slot_id(int(sec.id), k) for k in keys]
 
             for idx, key in enumerate(keys):
-                slot_id = make_slot_id(int(sec.id), key)
+                slot_id = active_slot_ids[idx]
                 slots.append(
                     KeySlot(
                         section=sec,
@@ -287,6 +368,8 @@ class KeyPoolManager:
                         tpm_limit=eff_tpm,
                         rpm_limit=eff_rpm,
                         base_cooldown_seconds=eff_cd,
+                        proxy_urls=proxies,
+                        active_slot_ids=active_slot_ids,
                     )
                 )
         return slots
@@ -308,6 +391,168 @@ class KeyPoolManager:
             st.key_hint = slot.key_hint
         return st
 
+    def _sync_section_proxies(
+        self,
+        section_id: int,
+        proxy_urls: list[str],
+        active_slot_ids: set[str],
+    ) -> list[ProxyRuntimeState]:
+        """Ensure ProxyRuntimeState exists for each configured proxy and prune stale owners."""
+        current_ids: list[str] = []
+        active_states: list[ProxyRuntimeState] = []
+        for purl in proxy_urls:
+            pid = make_proxy_id(section_id, purl)
+            current_ids.append(pid)
+            pst = self._proxy_states.get(pid)
+            if pst is None:
+                pst = ProxyRuntimeState(
+                    proxy_id=pid,
+                    section_id=section_id,
+                    proxy_url=purl,
+                    proxy_hint=mask_proxy_url(purl),
+                )
+                self._proxy_states[pid] = pst
+            else:
+                pst.proxy_url = purl
+                pst.proxy_hint = mask_proxy_url(purl)
+
+            # Release stale owners if keys were removed from the section
+            pst.assigned_owners.intersection_update(active_slot_ids)
+            pst.confirmed_owners.intersection_update(active_slot_ids)
+            active_states.append(pst)
+
+        current_set = set(current_ids)
+        for sid, mapped_pid in list(self._slot_to_proxy.items()):
+            if sid.startswith(f"{section_id}:") and (mapped_pid not in current_set or sid not in active_slot_ids):
+                self._slot_to_proxy.pop(sid, None)
+
+        return active_states
+
+    def _unbind_slot_proxy(self, slot_id: str, proxy_id: str | None = None) -> None:
+        pid = proxy_id or self._slot_to_proxy.get(slot_id)
+        if not pid:
+            return
+        if self._slot_to_proxy.get(slot_id) == pid:
+            self._slot_to_proxy.pop(slot_id, None)
+        pst = self._proxy_states.get(pid)
+        if pst is not None:
+            pst.assigned_owners.discard(slot_id)
+            pst.confirmed_owners.discard(slot_id)
+
+    async def acquire_proxy_for_slot(
+        self,
+        slot: KeySlot,
+        exclude_proxy_ids: set[str] | None = None,
+    ) -> ProxySlot | None:
+        """
+        Assign or reuse a sticky HTTP proxy for `slot` using the section's proxy list:
+          - If `slot` already has a healthy sticky proxy (and not in `exclude_proxy_ids`), keep it.
+          - If `len(proxies) >= len(keys)`: strictly prefer proxies with 0 owners (do not steal
+            a proxy mapped to another API key), prioritizing completely unused (`total_uses == 0`),
+            then least-used.
+          - If `len(proxies) < len(keys)`: balance proxies evenly across keys (`len(assigned_owners)`
+            ascending), then completely unused / least-used.
+        """
+        if not slot.proxy_urls:
+            return None
+
+        excluded = exclude_proxy_ids or set()
+        section_id = int(slot.section.id)
+        active_set = set(slot.active_slot_ids or [slot.slot_id])
+
+        async with self._lock:
+            now = time.monotonic()
+            proxy_states = self._sync_section_proxies(section_id, slot.proxy_urls, active_set)
+            if not proxy_states:
+                return None
+
+            # 1. Reuse existing healthy sticky proxy for this slot if valid
+            current_pid = self._slot_to_proxy.get(slot.slot_id)
+            if current_pid and current_pid not in excluded:
+                pst = self._proxy_states.get(current_pid)
+                if pst is not None and pst in proxy_states and not pst.is_cooling(now):
+                    pst.total_uses += 1
+                    return ProxySlot(
+                        proxy_id=pst.proxy_id,
+                        section_id=section_id,
+                        proxy_url=pst.proxy_url,
+                        proxy_hint=pst.proxy_hint,
+                    )
+
+            # 2. Choose best replacement / initial proxy
+            pool = [p for p in proxy_states if p.proxy_id not in excluded]
+            if not pool:
+                pool = proxy_states
+
+            non_cooling = [p for p in pool if not p.is_cooling(now)]
+            candidates = non_cooling if non_cooling else pool
+
+            exclusive_mode = len(proxy_states) >= max(1, slot.total_keys)
+
+            if exclusive_mode:
+                unowned = [
+                    p
+                    for p in candidates
+                    if not (p.assigned_owners - {slot.slot_id})
+                ]
+                pick_from = unowned if unowned else candidates
+                pick_from.sort(
+                    key=lambda p: (
+                        1 if p.is_cooling(now) else 0,
+                        0 if p.total_uses == 0 else 1,
+                        p.total_failures,
+                        p.total_uses,
+                        len(p.assigned_owners - {slot.slot_id}),
+                    )
+                )
+            else:
+                pick_from = list(candidates)
+                pick_from.sort(
+                    key=lambda p: (
+                        1 if p.is_cooling(now) else 0,
+                        len(p.assigned_owners - {slot.slot_id}),
+                        0 if p.total_uses == 0 else 1,
+                        p.total_failures,
+                        p.total_uses,
+                    )
+                )
+
+            chosen = pick_from[0]
+            if current_pid and current_pid != chosen.proxy_id:
+                self._unbind_slot_proxy(slot.slot_id, current_pid)
+
+            self._slot_to_proxy[slot.slot_id] = chosen.proxy_id
+            chosen.assigned_owners.add(slot.slot_id)
+            chosen.total_uses += 1
+
+            return ProxySlot(
+                proxy_id=chosen.proxy_id,
+                section_id=section_id,
+                proxy_url=chosen.proxy_url,
+                proxy_hint=chosen.proxy_hint,
+            )
+
+    async def record_proxy_failure(
+        self,
+        slot: KeySlot,
+        proxy_slot: ProxySlot | None,
+        *,
+        cooldown_sec: float = 120.0,
+        error_msg: str | None = None,
+    ) -> None:
+        """Mark a proxy transport failure, unbind it from `slot`, and put proxy in cooldown."""
+        if proxy_slot is None:
+            return
+        async with self._lock:
+            now = time.monotonic()
+            self._unbind_slot_proxy(slot.slot_id, proxy_slot.proxy_id)
+            pst = self._proxy_states.get(proxy_slot.proxy_id)
+            if pst is not None:
+                pst.total_failures += 1
+                pst.cooldown_until = max(pst.cooldown_until, now + max(1.0, cooldown_sec))
+                if error_msg:
+                    pst.last_error = error_msg[:300]
+
     async def select_candidates(
         self,
         sections: list[Any],
@@ -317,14 +562,6 @@ class KeyPoolManager:
         default_rpm_limit: int = 0,
         default_cooldown_seconds: int = 60,
     ) -> SelectionResult:
-        """
-        Return ordered non-cooled `KeySlot` candidates for this request.
-
-        Prefers:
-          1. Lowest priority value (lower = preferred tier)
-          2. Slots with local 60s TPM & RPM headroom
-          3. Least-loaded slot in the current 60s window + round-robin tie-breaking
-        """
         slots = self.expand_section_slots(
             sections,
             default_tpm_limit=default_tpm_limit,
@@ -384,7 +621,6 @@ class KeyPoolManager:
                     exhausted_reason="local_tpm_pacing",
                 )
 
-            # All slots are in upstream cooldown
             cooling_slots.sort(key=lambda item: item[0])
             min_rem = cooling_slots[0][0]
             reasons = {item[1] for item in cooling_slots}
@@ -401,7 +637,6 @@ class KeyPoolManager:
             )
 
     async def reserve_attempt(self, slot: KeySlot, estimated_tokens: int) -> int:
-        """Reserve estimated tokens in the 60s sliding window before awaiting upstream."""
         async with self._lock:
             now = time.monotonic()
             st = self._get_or_create_state(slot)
@@ -423,8 +658,9 @@ class KeyPoolManager:
         reserved_tokens: int,
         prompt_tokens: int | None,
         completion_tokens: int | None,
+        proxy_slot: ProxySlot | None = None,
     ) -> None:
-        """Clear 429 streaks and reconcile actual usage tokens into the 60s window."""
+        """Clear 429 streaks, reconcile actual tokens, and confirm sticky proxy mapping."""
         async with self._lock:
             now = time.monotonic()
             st = self._get_or_create_state(slot)
@@ -442,6 +678,16 @@ class KeyPoolManager:
                     st.token_events.append((now, delta))
                     st.window_tokens += delta
 
+            if proxy_slot is not None:
+                pst = self._proxy_states.get(proxy_slot.proxy_id)
+                if pst is not None:
+                    pst.total_success += 1
+                    pst.cooldown_until = 0.0
+                    pst.last_error = None
+                    pst.assigned_owners.add(slot.slot_id)
+                    pst.confirmed_owners.add(slot.slot_id)
+                    self._slot_to_proxy[slot.slot_id] = pst.proxy_id
+
     async def record_failure(
         self,
         slot: KeySlot,
@@ -449,12 +695,14 @@ class KeyPoolManager:
         status_code: int,
         body_text: str,
         headers: Mapping[str, str] | None = None,
+        proxy_slot: ProxySlot | None = None,
         max_cooldown: int = 180,
         rpd_cooldown: int = 3600,
         auth_cooldown: int = 1800,
         transient_cooldown: int = 10,
+        proxy_cooldown: int = 120,
     ) -> tuple[str, float, bool]:
-        """Classify failure and put this specific key slot into cooldown when appropriate."""
+        """Classify failure, apply key cooldown, and rotate unconfirmed proxies on failure."""
         async with self._lock:
             now = time.monotonic()
             st = self._get_or_create_state(slot)
@@ -483,6 +731,17 @@ class KeyPoolManager:
                 st.cooldown_reason = err_kind
                 st.last_error = f"HTTP {status_code}: {(body_text or '')[:300]}"
 
+            # Rotate away from proxy if request failed on an unconfirmed proxy or proxy auth/5xx error
+            if proxy_slot is not None and should_failover:
+                pst = self._proxy_states.get(proxy_slot.proxy_id)
+                if pst is not None:
+                    was_confirmed = slot.slot_id in pst.confirmed_owners
+                    if not was_confirmed or status_code == 407:
+                        self._unbind_slot_proxy(slot.slot_id, pst.proxy_id)
+                        pst.total_failures += 1
+                        pst.cooldown_until = max(pst.cooldown_until, now + float(proxy_cooldown))
+                        pst.last_error = f"HTTP {status_code}: {(body_text or '')[:200]}"
+
             return err_kind, cooldown_sec, should_failover
 
     async def get_status_snapshot(
@@ -492,7 +751,7 @@ class KeyPoolManager:
         default_tpm_limit: int = 0,
         default_rpm_limit: int = 0,
         default_cooldown_seconds: int = 60,
-    ) -> list[dict[str, Any]]:
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         slots = self.expand_section_slots(
             sections,
             default_tpm_limit=default_tpm_limit,
@@ -501,11 +760,24 @@ class KeyPoolManager:
         )
         async with self._lock:
             now = time.monotonic()
+            for sec in sections:
+                sec_id = int(sec.id)
+                sec_proxies = parse_proxy_urls(getattr(sec, "proxy_urls", ""))
+                if sec_proxies:
+                    sec_keys = parse_api_keys(getattr(sec, "api_key", ""))
+                    self._sync_section_proxies(
+                        sec_id,
+                        sec_proxies,
+                        {make_slot_id(sec_id, k) for k in sec_keys},
+                    )
+
             items: list[dict[str, Any]] = []
             for slot in slots:
                 st = self._get_or_create_state(slot)
                 st.prune_windows(now)
                 rem = max(0, int(math.ceil(st.cooldown_until - now))) if st.is_cooling(now) else 0
+                pid = self._slot_to_proxy.get(slot.slot_id)
+                pst = self._proxy_states.get(pid) if pid else None
                 items.append(
                     {
                         "slot_id": slot.slot_id,
@@ -515,6 +787,7 @@ class KeyPoolManager:
                         "key_index": slot.key_index + 1,
                         "total_keys_in_section": slot.total_keys,
                         "key_hint": slot.key_hint,
+                        "sticky_proxy": pst.proxy_hint if pst else ("direct" if not slot.proxy_urls else "unassigned"),
                         "is_active": bool(slot.section.is_active),
                         "status": "cooling_down" if rem > 0 else "ready",
                         "cooldown_remaining_seconds": rem,
@@ -529,24 +802,64 @@ class KeyPoolManager:
                         "last_error": st.last_error,
                     }
                 )
-            return items
+
+            proxy_items: list[dict[str, Any]] = []
+            for sec in sections:
+                sec_id = int(sec.id)
+                for purl in parse_proxy_urls(getattr(sec, "proxy_urls", "")):
+                    pid = make_proxy_id(sec_id, purl)
+                    pst = self._proxy_states.get(pid)
+                    if pst is None:
+                        continue
+                    rem = max(0, int(math.ceil(pst.cooldown_until - now))) if pst.is_cooling(now) else 0
+                    proxy_items.append(
+                        {
+                            "proxy_id": pst.proxy_id,
+                            "section_id": sec_id,
+                            "section_name": str(sec.name),
+                            "proxy_hint": pst.proxy_hint,
+                            "assigned_keys_count": len(pst.assigned_owners),
+                            "confirmed_keys_count": len(pst.confirmed_owners),
+                            "status": "cooling_down" if rem > 0 else "ready",
+                            "cooldown_remaining_seconds": rem,
+                            "total_uses": pst.total_uses,
+                            "total_success": pst.total_success,
+                            "total_failures": pst.total_failures,
+                            "last_error": pst.last_error,
+                        }
+                    )
+
+            return items, proxy_items
 
     async def reset_cooldowns(
         self,
         *,
         section_id: int | None = None,
         slot_id: str | None = None,
+        proxy_id: str | None = None,
     ) -> int:
         async with self._lock:
             reset_count = 0
-            for st in self._states.values():
-                if section_id is not None and st.section_id != section_id:
-                    continue
-                if slot_id is not None and st.slot_id != slot_id:
-                    continue
-                if st.cooldown_until > 0 or st.consecutive_429 > 0:
-                    reset_count += 1
-                st.cooldown_until = 0.0
-                st.cooldown_reason = None
-                st.consecutive_429 = 0
+            if proxy_id is None:
+                for st in self._states.values():
+                    if section_id is not None and st.section_id != section_id:
+                        continue
+                    if slot_id is not None and st.slot_id != slot_id:
+                        continue
+                    if st.cooldown_until > 0 or st.consecutive_429 > 0:
+                        reset_count += 1
+                    st.cooldown_until = 0.0
+                    st.cooldown_reason = None
+                    st.consecutive_429 = 0
+
+            if slot_id is None:
+                for pst in self._proxy_states.values():
+                    if section_id is not None and pst.section_id != section_id:
+                        continue
+                    if proxy_id is not None and pst.proxy_id != proxy_id:
+                        continue
+                    if pst.cooldown_until > 0:
+                        reset_count += 1
+                    pst.cooldown_until = 0.0
+                    pst.last_error = None
             return reset_count

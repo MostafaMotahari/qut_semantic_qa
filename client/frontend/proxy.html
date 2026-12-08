@@ -682,7 +682,7 @@
                             <th>Name</th>
                             <th>Target Model</th>
                             <th>Base URL</th>
-                            <th>API Keys</th>
+                            <th>Keys &amp; Proxies</th>
                             <th>Priority</th>
                             <th>TPM / Cooldown</th>
                             <th>Timeout</th>
@@ -717,6 +717,7 @@
                         <tr>
                             <th>Provider</th>
                             <th>Key</th>
+                            <th>Sticky Proxy</th>
                             <th>Status</th>
                             <th>60s Window</th>
                             <th>Total / 429s</th>
@@ -726,8 +727,38 @@
                     </thead>
                     <tbody id="keys-tbody">
                         <tr>
-                            <td colspan="7" style="text-align: center; padding: 1.5rem; color: var(--text-muted);">
+                            <td colspan="8" style="text-align: center; padding: 1.5rem; color: var(--text-muted);">
                                 Loading key pool...
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+
+            <div class="toolbar" style="margin-top: 1.5rem;">
+                <div class="toolbar-title">
+                    <h2>HTTP Proxy Pool (Per Provider)</h2>
+                    <p id="proxy-pool-summary">Sticky 1:1 proxy mapping when proxies &ge; keys; balanced otherwise. Failed proxies rotate to unused slots.</p>
+                </div>
+            </div>
+
+            <div class="table-container">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Provider</th>
+                            <th>Proxy</th>
+                            <th>Status</th>
+                            <th>Assigned / Confirmed Keys</th>
+                            <th>Uses (OK / Fail)</th>
+                            <th>Last Error</th>
+                            <th style="width: 90px;">Action</th>
+                        </tr>
+                    </thead>
+                    <tbody id="proxies-tbody">
+                        <tr>
+                            <td colspan="7" style="text-align: center; padding: 1.5rem; color: var(--text-muted);">
+                                No HTTP proxies configured.
                             </td>
                         </tr>
                     </tbody>
@@ -992,6 +1023,12 @@
                     <span id="sec-api-key-help" style="font-size: 0.72rem; color: var(--text-muted);">Each key gets its own 60s TPM window and independent 429 cooldown timer.</span>
                 </div>
 
+                <div class="form-group form-full">
+                    <label for="sec-proxy-urls">HTTP Proxy List (optional) — <code>http://user:pass@ip:port</code> per line</label>
+                    <textarea id="sec-proxy-urls" name="proxy_urls" class="input mono" rows="4" autocorrect="off" autocapitalize="none" spellcheck="false" aria-describedby="sec-proxy-urls-help" placeholder="http://user:pass@1.2.3.4:8080&#10;http://user:pass@5.6.7.8:8080" style="width: 100%; resize: vertical;"></textarea>
+                    <span id="sec-proxy-urls-help" style="font-size: 0.72rem; color: var(--text-muted);">Dedicated to this provider only. Maps 1 proxy per API key exclusively when proxies &ge; keys (balanced otherwise); rotates to unused proxies on failure.</span>
+                </div>
+
                 <div class="form-group">
                     <label for="sec-tpm-limit">TPM Limit / Key (60s, 0 = reactive)</label>
                     <input type="number" id="sec-tpm-limit" name="tpm_limit" class="input mono" value="0" min="0" aria-describedby="sec-tpm-help">
@@ -1134,18 +1171,21 @@
         // ── Sections ─────────────────────────────────────────────
         function formatSectionKeysCell(s) {
             const masks = Array.isArray(s.masked_keys) ? s.masked_keys : [];
+            let keyText = 'None';
             if (!masks.length) {
                 if (s.api_key && s.api_key !== 'none') {
-                    return `1 key (••••${escapeHtml(s.api_key.slice(-4))})`;
+                    keyText = `1 key (...${escapeHtml(s.api_key.slice(-4))})`;
                 }
-                return 'None';
+            } else if (masks.length === 1) {
+                keyText = `1 key (${escapeHtml(masks[0])})`;
+            } else {
+                const preview = masks.slice(0, 2).map(escapeHtml).join(', ');
+                const extra = masks.length > 2 ? `, +${masks.length - 2}` : '';
+                keyText = `${masks.length} keys (${preview}${extra})`;
             }
-            if (masks.length === 1) {
-                return `1 key (${escapeHtml(masks[0])})`;
-            }
-            const preview = masks.slice(0, 2).map(escapeHtml).join(', ');
-            const extra = masks.length > 2 ? `, +${masks.length - 2}` : '';
-            return `${masks.length} keys (${preview}${extra})`;
+            const pCount = Number(s.proxy_count || 0);
+            const proxyText = pCount > 0 ? `<br><span style="color:var(--accent-hover);">${pCount} HTTP proxy(s)</span>` : '';
+            return `${keyText}${proxyText}`;
         }
 
         async function loadSections() {
@@ -1207,7 +1247,9 @@
 
         async function loadKeyPool() {
             const tbody = document.getElementById('keys-tbody');
+            const ptbody = document.getElementById('proxies-tbody');
             const summaryEl = document.getElementById('key-pool-summary');
+            const proxySummaryEl = document.getElementById('proxy-pool-summary');
             try {
                 const res = await fetch(`${BASE_PREFIX}/api/keys/status`);
                 if (!res.ok) return;
@@ -1215,36 +1257,68 @@
                 summaryEl.textContent = `${data.total_keys} key(s) configured · ${data.ready_keys} ready · ${data.cooling_keys} cooling down`;
 
                 if (!data.items.length) {
-                    tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; padding: 1.5rem; color: var(--text-muted);">No API key slots configured yet.</td></tr>`;
-                    return;
+                    tbody.innerHTML = `<tr><td colspan="8" style="text-align:center; padding: 1.5rem; color: var(--text-muted);">No API key slots configured yet.</td></tr>`;
+                } else {
+                    tbody.innerHTML = data.items.map(k => {
+                        let badge = '<span class="badge badge-success">Ready</span>';
+                        if (!k.is_active) {
+                            badge = '<span class="badge badge-gray">Paused</span>';
+                        } else if (k.status === 'cooling_down') {
+                            badge = `<span class="badge badge-warning">Cooling ${k.cooldown_remaining_seconds}s (${escapeHtml(k.cooldown_reason || '429')})</span>`;
+                        }
+                        const tpmText = k.tpm_limit > 0
+                            ? `${Number(k.window_tokens_60s).toLocaleString()} / ${Number(k.tpm_limit).toLocaleString()} tok`
+                            : `${Number(k.window_tokens_60s).toLocaleString()} tok`;
+                        return `
+                            <tr>
+                                <td><strong>${escapeHtml(k.section_name)}</strong> <span class="mono" style="font-size:0.72rem; color:var(--text-muted);">(${escapeHtml(k.model)})</span></td>
+                                <td><span class="mono" style="font-size:0.75rem;">#${k.key_index}/${k.total_keys_in_section} ${escapeHtml(k.key_hint)}</span></td>
+                                <td><span class="mono" style="font-size:0.73rem; color:var(--text-secondary);">${escapeHtml(k.sticky_proxy || 'direct')}</span></td>
+                                <td>${badge}</td>
+                                <td><span class="mono" style="font-size:0.75rem;">${tpmText} · ${k.window_requests_60s} req</span></td>
+                                <td><span class="mono" style="font-size:0.75rem;">${k.total_requests} / <span style="color:var(--warning);">${k.total_429}</span></span></td>
+                                <td><span class="mono" style="font-size:0.72rem; color:var(--text-muted);">${escapeHtml((k.last_error || '-').slice(0, 70))}</span></td>
+                                <td>
+                                    <button type="button" class="btn btn-outline btn-sm" onclick="resetSlotCooldown('${escapeHtml(k.slot_id)}')" ${k.status === 'ready' ? 'disabled' : ''}>Reset</button>
+                                </td>
+                            </tr>
+                        `;
+                    }).join('');
                 }
 
-                tbody.innerHTML = data.items.map(k => {
-                    let badge = '<span class="badge badge-success">Ready</span>';
-                    if (!k.is_active) {
-                        badge = '<span class="badge badge-gray">Paused</span>';
-                    } else if (k.status === 'cooling_down') {
-                        badge = `<span class="badge badge-warning">Cooling ${k.cooldown_remaining_seconds}s (${escapeHtml(k.cooldown_reason || '429')})</span>`;
+                const proxies = Array.isArray(data.proxies) ? data.proxies : [];
+                if (proxySummaryEl) {
+                    const pReady = proxies.filter(p => p.status === 'ready').length;
+                    proxySummaryEl.textContent = proxies.length
+                        ? `${proxies.length} HTTP proxy(s) · ${pReady} ready · sticky 1:1 when proxies ≥ keys`
+                        : 'Sticky 1:1 proxy mapping when proxies ≥ keys; balanced otherwise. Failed proxies rotate to unused slots.';
+                }
+                if (ptbody) {
+                    if (!proxies.length) {
+                        ptbody.innerHTML = `<tr><td colspan="7" style="text-align:center; padding: 1.5rem; color: var(--text-muted);">No HTTP proxies configured.</td></tr>`;
+                    } else {
+                        ptbody.innerHTML = proxies.map(p => {
+                            const pBadge = p.status === 'cooling_down'
+                                ? `<span class="badge badge-warning">Cooling ${p.cooldown_remaining_seconds}s</span>`
+                                : '<span class="badge badge-success">Ready</span>';
+                            return `
+                                <tr>
+                                    <td><strong>${escapeHtml(p.section_name)}</strong></td>
+                                    <td><span class="mono" style="font-size:0.75rem;">${escapeHtml(p.proxy_hint)}</span></td>
+                                    <td>${pBadge}</td>
+                                    <td><span class="mono" style="font-size:0.75rem;">${p.assigned_keys_count} / ${p.confirmed_keys_count}</span></td>
+                                    <td><span class="mono" style="font-size:0.75rem;">${p.total_uses} (${p.total_success} ok / ${p.total_failures} fail)</span></td>
+                                    <td><span class="mono" style="font-size:0.72rem; color:var(--text-muted);">${escapeHtml((p.last_error || '-').slice(0, 70))}</span></td>
+                                    <td>
+                                        <button type="button" class="btn btn-outline btn-sm" onclick="resetProxyCooldown('${escapeHtml(p.proxy_id)}')" ${p.status === 'ready' ? 'disabled' : ''}>Reset</button>
+                                    </td>
+                                </tr>
+                            `;
+                        }).join('');
                     }
-                    const tpmText = k.tpm_limit > 0
-                        ? `${Number(k.window_tokens_60s).toLocaleString()} / ${Number(k.tpm_limit).toLocaleString()} tok`
-                        : `${Number(k.window_tokens_60s).toLocaleString()} tok`;
-                    return `
-                        <tr>
-                            <td><strong>${escapeHtml(k.section_name)}</strong> <span class="mono" style="font-size:0.72rem; color:var(--text-muted);">(${escapeHtml(k.model)})</span></td>
-                            <td><span class="mono" style="font-size:0.75rem;">#${k.key_index}/${k.total_keys_in_section} ${escapeHtml(k.key_hint)}</span></td>
-                            <td>${badge}</td>
-                            <td><span class="mono" style="font-size:0.75rem;">${tpmText} · ${k.window_requests_60s} req</span></td>
-                            <td><span class="mono" style="font-size:0.75rem;">${k.total_requests} / <span style="color:var(--warning);">${k.total_429}</span></span></td>
-                            <td><span class="mono" style="font-size:0.72rem; color:var(--text-muted);">${escapeHtml((k.last_error || '-').slice(0, 70))}</span></td>
-                            <td>
-                                <button type="button" class="btn btn-outline btn-sm" onclick="resetSlotCooldown('${escapeHtml(k.slot_id)}')" ${k.status === 'ready' ? 'disabled' : ''}>Reset</button>
-                            </td>
-                        </tr>
-                    `;
-                }).join('');
+                }
             } catch (err) {
-                tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; color:var(--danger); padding:1.5rem;">Failed to load key pool: ${err.message}</td></tr>`;
+                tbody.innerHTML = `<tr><td colspan="8" style="text-align:center; color:var(--danger); padding:1.5rem;">Failed to load key pool: ${err.message}</td></tr>`;
             }
         }
 
@@ -1252,7 +1326,7 @@
             const res = await fetch(`${BASE_PREFIX}/api/keys/reset-cooldowns`, { method: 'POST' });
             if (res.ok) {
                 const d = await res.json();
-                showToast(`Reset ${d.reset_count} key cooldown(s)`, 'success');
+                showToast(`Reset ${d.reset_count} cooldown(s)`, 'success');
                 loadKeyPool();
                 checkSystemHealth();
             }
@@ -1264,6 +1338,14 @@
                 showToast('Key cooldown cleared', 'success');
                 loadKeyPool();
                 checkSystemHealth();
+            }
+        }
+
+        async function resetProxyCooldown(proxyId) {
+            const res = await fetch(`${BASE_PREFIX}/api/keys/reset-cooldowns?proxy_id=${encodeURIComponent(proxyId)}`, { method: 'POST' });
+            if (res.ok) {
+                showToast('Proxy cooldown cleared', 'success');
+                loadKeyPool();
             }
         }
 
@@ -1295,6 +1377,7 @@
             document.getElementById('modal-section-title').textContent = 'Add Provider Section';
             document.getElementById('section-form-id').value = '';
             document.getElementById('section-form').reset();
+            document.getElementById('sec-proxy-urls').value = '';
             document.getElementById('sec-tpm-limit').value = '0';
             document.getElementById('sec-rpm-limit').value = '0';
             document.getElementById('sec-cooldown').value = '60';
@@ -1318,6 +1401,7 @@
             document.getElementById('sec-model').value = s.model;
             document.getElementById('sec-base-url').value = s.base_url;
             document.getElementById('sec-api-key').value = s.api_key;
+            document.getElementById('sec-proxy-urls').value = s.proxy_urls || '';
             document.getElementById('sec-tpm-limit').value = s.tpm_limit ?? 0;
             document.getElementById('sec-rpm-limit').value = s.rpm_limit ?? 0;
             document.getElementById('sec-cooldown').value = s.cooldown_seconds ?? 60;
@@ -1337,6 +1421,7 @@
             document.getElementById('sec-model').value = s.model;
             document.getElementById('sec-base-url').value = s.base_url;
             document.getElementById('sec-api-key').value = s.api_key;
+            document.getElementById('sec-proxy-urls').value = s.proxy_urls || '';
             document.getElementById('sec-tpm-limit').value = s.tpm_limit ?? 0;
             document.getElementById('sec-rpm-limit').value = s.rpm_limit ?? 0;
             document.getElementById('sec-cooldown').value = s.cooldown_seconds ?? 60;
@@ -1363,6 +1448,7 @@
                 model: document.getElementById('sec-model').value.trim(),
                 base_url: document.getElementById('sec-base-url').value.trim(),
                 api_key: document.getElementById('sec-api-key').value.trim() || 'none',
+                proxy_urls: document.getElementById('sec-proxy-urls').value.trim(),
                 tpm_limit: Number.isFinite(parsedTpm) && parsedTpm >= 0 ? parsedTpm : 0,
                 rpm_limit: Number.isFinite(parsedRpm) && parsedRpm >= 0 ? parsedRpm : 0,
                 cooldown_seconds: Number.isFinite(parsedCooldown) && parsedCooldown >= 1 ? parsedCooldown : 60,
@@ -1478,7 +1564,7 @@
                                     ${escapeHtml(log.request_model || 'auto')} &rarr; <strong>${escapeHtml(log.resolved_model || '-')}</strong>
                                 </span>
                             </td>
-                            <td><strong>${escapeHtml(log.section_name || 'N/A')}</strong>${log.key_hint ? ` <span class="mono" style="font-size:0.72rem; color:var(--text-muted);">(${escapeHtml(log.key_hint)})</span>` : ''}</td>
+                            <td><strong>${escapeHtml(log.section_name || 'N/A')}</strong>${log.key_hint ? ` <span class="mono" style="font-size:0.72rem; color:var(--text-muted);">(${escapeHtml(log.key_hint)})</span>` : ''}${log.proxy_hint && log.proxy_hint !== 'direct' ? `<br><span class="mono" style="font-size:0.7rem; color:var(--text-muted);">via ${escapeHtml(log.proxy_hint)}</span>` : ''}</td>
                             <td><span class="mono">${log.status_code || '-'}</span></td>
                             <td><span class="mono">${log.latency_ms !== null ? log.latency_ms + 'ms' : '-'}</span></td>
                             <td><span class="mono">${tokens > 0 ? tokens : '-'}</span></td>
@@ -1505,7 +1591,7 @@
             metaContainer.innerHTML = `
                 <div style="background:var(--bg-tertiary); padding:0.5rem; border-radius:4px;"><span style="color:var(--text-muted)">Request ID:</span> <span class="mono">${log.request_id}</span></div>
                 <div style="background:var(--bg-tertiary); padding:0.5rem; border-radius:4px;"><span style="color:var(--text-muted)">Endpoint:</span> <span class="mono">${log.endpoint}</span></div>
-                <div style="background:var(--bg-tertiary); padding:0.5rem; border-radius:4px;"><span style="color:var(--text-muted)">Provider:</span> ${escapeHtml(log.section_name || '-')}${log.key_hint ? ` (${escapeHtml(log.key_hint)})` : ''} (${escapeHtml(log.resolved_model || '-')})</div>
+                <div style="background:var(--bg-tertiary); padding:0.5rem; border-radius:4px;"><span style="color:var(--text-muted)">Provider:</span> ${escapeHtml(log.section_name || '-')}${log.key_hint ? ` (${escapeHtml(log.key_hint)})` : ''}${log.proxy_hint ? ` via ${escapeHtml(log.proxy_hint)}` : ''} (${escapeHtml(log.resolved_model || '-')})</div>
                 <div style="background:var(--bg-tertiary); padding:0.5rem; border-radius:4px;"><span style="color:var(--text-muted)">Latency / Status:</span> <span class="mono">${log.latency_ms || 0}ms &bull; HTTP ${log.status_code || '-'}</span></div>
                 <div style="background:var(--bg-tertiary); padding:0.5rem; border-radius:4px;"><span style="color:var(--text-muted)">Tokens:</span> <span class="mono">${log.tokens_prompt || 0} in / ${log.tokens_completion || 0} out</span></div>
                 <div style="background:var(--bg-tertiary); padding:0.5rem; border-radius:4px;"><span style="color:var(--text-muted)">Timestamp:</span> <span class="mono">${log.created_at}</span></div>

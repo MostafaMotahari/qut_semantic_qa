@@ -6,7 +6,7 @@ from fastapi import APIRouter, HTTPException, Query, status
 from tortoise import Tortoise
 
 from app.config import settings
-from app.key_pool import parse_api_keys
+from app.key_pool import parse_api_keys, parse_proxy_urls
 from app.models import ProviderSection, ProxyLog
 from app.proxy_service import key_pool
 from app.schemas import (
@@ -18,6 +18,7 @@ from app.schemas import (
     ProviderSectionUpdate,
     ProxyLogListResponse,
     ProxyLogResponse,
+    ProxySlotStatusResponse,
     SectionStatsItem,
     StatsResponse,
 )
@@ -34,7 +35,7 @@ async def health_check() -> dict[str, Any]:
     """Health status and active section/key count via Tortoise ORM."""
     try:
         active_sections = await ProviderSection.filter(is_active=True).all()
-        snapshots = await key_pool.get_status_snapshot(
+        snapshots, _ = await key_pool.get_status_snapshot(
             active_sections,
             default_tpm_limit=settings.DEFAULT_TPM_LIMIT,
             default_rpm_limit=settings.DEFAULT_RPM_LIMIT,
@@ -73,17 +74,19 @@ async def list_sections():
 
 @router.post("/sections", response_model=ProviderSectionResponse, status_code=status.HTTP_201_CREATED)
 async def create_section(payload: ProviderSectionCreate):
-    """Register a new provider section (supports single or multi-line/comma-separated keys)."""
+    """Register a new provider section (supports multi-line API keys and HTTP proxies)."""
     existing = await ProviderSection.get_or_none(name=payload.name.strip())
     if existing is not None:
         raise HTTPException(status_code=400, detail=f"A section named '{payload.name}' already exists")
 
     normalized_keys = "\n".join(parse_api_keys(payload.api_key)) or "none"
+    normalized_proxies = "\n".join(parse_proxy_urls(payload.proxy_urls))
 
     section = await ProviderSection.create(
         name=payload.name.strip(),
         base_url=payload.base_url.strip().rstrip("/"),
         api_key=normalized_keys,
+        proxy_urls=normalized_proxies,
         model=payload.model.strip(),
         is_active=payload.is_active,
         priority=payload.priority,
@@ -124,6 +127,8 @@ async def update_section(section_id: int, payload: ProviderSectionUpdate):
             val = val.strip().rstrip("/")
         elif field == "api_key" and isinstance(val, str):
             val = "\n".join(parse_api_keys(val)) or "none"
+        elif field == "proxy_urls" and isinstance(val, str):
+            val = "\n".join(parse_proxy_urls(val))
         elif isinstance(val, str):
             val = val.strip()
         setattr(section, field, val)
@@ -179,17 +184,17 @@ async def toggle_section_active(section_id: int):
 
 
 # ---------------------------------------------------------------------------
-# Key Pool Status & Cooldown Control
+# Key Pool & Proxy Status / Cooldown Control
 # ---------------------------------------------------------------------------
 
 @router.get("/keys/status", response_model=KeyPoolSummaryResponse)
 async def get_keys_status(section_id: int | None = None):
-    """Inspect per-key readiness, active cooldowns, and 60s TPM/RPM usage."""
+    """Inspect per-key readiness, sticky proxy mappings, active cooldowns, and 60s TPM/RPM usage."""
     query = ProviderSection.all().order_by("priority", "id")
     if section_id is not None:
         query = query.filter(id=section_id)
     sections = await query
-    items = await key_pool.get_status_snapshot(
+    items, proxy_items = await key_pool.get_status_snapshot(
         sections,
         default_tpm_limit=settings.DEFAULT_TPM_LIMIT,
         default_rpm_limit=settings.DEFAULT_RPM_LIMIT,
@@ -202,6 +207,7 @@ async def get_keys_status(section_id: int | None = None):
         ready_keys=ready,
         cooling_keys=cooling,
         items=[KeySlotStatusResponse(**i) for i in items],
+        proxies=[ProxySlotStatusResponse(**p) for p in proxy_items],
     )
 
 
@@ -209,9 +215,14 @@ async def get_keys_status(section_id: int | None = None):
 async def reset_key_cooldowns(
     section_id: int | None = None,
     slot_id: str | None = None,
+    proxy_id: str | None = None,
 ) -> dict[str, int]:
-    """Manually clear active cooldowns for all keys, a section, or a single slot."""
-    cleared = await key_pool.reset_cooldowns(section_id=section_id, slot_id=slot_id)
+    """Manually clear active cooldowns for keys and/or proxies."""
+    cleared = await key_pool.reset_cooldowns(
+        section_id=section_id,
+        slot_id=slot_id,
+        proxy_id=proxy_id,
+    )
     return {"reset_count": cleared}
 
 

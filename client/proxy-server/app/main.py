@@ -22,10 +22,12 @@ async def _ensure_schema_columns() -> None:
     """Safely add new columns to existing PostgreSQL/SQLite databases without Aerich."""
     conn = Tortoise.get_connection("default")
     statements = [
+        "ALTER TABLE provider_sections ADD COLUMN IF NOT EXISTS proxy_urls TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE provider_sections ADD COLUMN IF NOT EXISTS tpm_limit INT NOT NULL DEFAULT 0",
         "ALTER TABLE provider_sections ADD COLUMN IF NOT EXISTS rpm_limit INT NOT NULL DEFAULT 0",
         "ALTER TABLE provider_sections ADD COLUMN IF NOT EXISTS cooldown_seconds INT NOT NULL DEFAULT 60",
         "ALTER TABLE proxy_logs ADD COLUMN IF NOT EXISTS key_hint VARCHAR(32)",
+        "ALTER TABLE proxy_logs ADD COLUMN IF NOT EXISTS proxy_hint VARCHAR(128)",
     ]
     for stmt in statements:
         try:

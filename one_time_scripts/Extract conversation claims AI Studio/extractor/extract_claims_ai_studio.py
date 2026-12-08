@@ -125,7 +125,7 @@ REASONING_EFFORT = os.getenv("EXTRACTION_REASONING_EFFORT", "").strip()
 DEFAULT_CONCURRENCY = int(os.getenv("EXTRACTION_CONCURRENCY", "16"))
 DEFAULT_BATCH_SIZE = int(os.getenv("EXTRACTION_BATCH_SIZE", "50"))
 DEFAULT_TEMPERATURE = float(os.getenv("EXTRACTION_TEMPERATURE", "0.1"))
-DEFAULT_MAX_TOKENS = int(os.getenv("EXTRACTION_MAX_TOKENS", "4096"))
+DEFAULT_MAX_TOKENS = int(os.getenv("EXTRACTION_MAX_TOKENS", "3072"))
 DEFAULT_RESPONSE_FORMAT = os.getenv("EXTRACTION_RESPONSE_FORMAT", "auto")
 
 DEFAULT_RPM_LIMIT = int(os.getenv("EXTRACTION_RPM_LIMIT", "0"))
@@ -133,7 +133,7 @@ DEFAULT_TPM_LIMIT = int(os.getenv("EXTRACTION_TPM_LIMIT", "0"))
 DEFAULT_MAX_REQUESTS = int(os.getenv("EXTRACTION_MAX_REQUESTS", "0"))
 DEFAULT_SLEEP_ON_QUOTA_SECONDS = int(os.getenv("EXTRACTION_SLEEP_ON_QUOTA_SECONDS", "0"))
 
-_ENV_MAX_CONTEXT = os.getenv("EXTRACTION_MAX_CONTEXT_WINDOW", "32768").strip()
+_ENV_MAX_CONTEXT = os.getenv("EXTRACTION_MAX_CONTEXT_WINDOW", "16000").strip()
 DEFAULT_MAX_CONTEXT_WINDOW: int | None = (
     int(_ENV_MAX_CONTEXT) if _ENV_MAX_CONTEXT and int(_ENV_MAX_CONTEXT) > 0 else None
 )
@@ -141,7 +141,7 @@ _ENV_RESERVE_OUTPUT = os.getenv("EXTRACTION_RESERVE_OUTPUT_TOKENS", "").strip()
 DEFAULT_RESERVE_OUTPUT_TOKENS: int | None = int(_ENV_RESERVE_OUTPUT) if _ENV_RESERVE_OUTPUT else None
 DEFAULT_CONTEXT_HEADROOM_RATIO = float(os.getenv("EXTRACTION_CONTEXT_HEADROOM_RATIO", "0.15"))
 
-DEFAULT_TOP_N_ENTITIES = int(os.getenv("TOP_N_ENTITIES", "60"))
+DEFAULT_TOP_N_ENTITIES = int(os.getenv("TOP_N_ENTITIES", "40"))
 DEFAULT_NER_SERVICE_URL = os.getenv("NER_SERVICE_URL", "http://parsbert-ner:8000/extract")
 DEFAULT_DIBA_EMBED_URL = os.getenv("DIBA_EMBED_URL", "http://diba-embed:8080/v1/embeddings")
 DEFAULT_DIBA_EMBED_BATCH_SIZE = int(os.getenv("DIBA_EMBED_BATCH_SIZE", "16"))
@@ -172,7 +172,7 @@ DEFAULT_CHECKPOINT_EVERY = int(os.getenv("EXTRACTION_CHECKPOINT_EVERY", "25"))
 
 REQUEST_TIMEOUT = int(os.getenv("EXTRACTION_TIMEOUT", "180"))
 MAX_API_RETRIES = int(os.getenv("EXTRACTION_MAX_RETRIES", "3"))
-RATE_LIMIT_MAX_RETRIES = int(os.getenv("EXTRACTION_RATE_LIMIT_RETRIES", "10"))
+RATE_LIMIT_MAX_RETRIES = int(os.getenv("EXTRACTION_RATE_LIMIT_RETRIES", "20"))
 RETRY_DELAY = float(os.getenv("EXTRACTION_RETRY_DELAY", "2.0"))
 PROGRESS_EVERY = 25
 PRINT_API_ERRORS = True
@@ -1536,7 +1536,7 @@ class PipelineContext:
             self.consecutive_429 = 0
 
     async def note_rate_limit_failure(self) -> bool:
-        threshold = min(10, max(2, self.concurrency))
+        threshold = max(20, self.concurrency * 2)
         async with self.consecutive_429_lock:
             self.consecutive_429 += 1
             return self.consecutive_429 >= threshold
@@ -2023,6 +2023,7 @@ async def main(args: argparse.Namespace) -> None:
 
         run_totals = _empty_totals()
         skip_existing = not args.reprocess and not target_ids
+        exit_reason = "completed"
 
         try:
             while not stop_event.is_set():
@@ -2163,7 +2164,14 @@ async def main(args: argparse.Namespace) -> None:
                     await asyncio.gather(*all_tasks, return_exceptions=True)
                     raise
 
-                if not quota_exhausted_event.is_set() or all_done or stop_event.is_set():
+                if stop_event.is_set():
+                    exit_reason = "signal_interrupt"
+                    break
+                if all_done:
+                    exit_reason = "all_conversations_done"
+                    break
+                if not quota_exhausted_event.is_set():
+                    exit_reason = "limit_reached" if args.limit is not None else "batch_stopped"
                     break
 
                 if args.sleep_on_quota_seconds > 0:
@@ -2183,6 +2191,7 @@ async def main(args: argparse.Namespace) -> None:
                         pass
                     continue
                 else:
+                    exit_reason = "quota_or_rate_limit"
                     break
         finally:
             if not args.dry_run:
@@ -2194,7 +2203,10 @@ async def main(args: argparse.Namespace) -> None:
                 print(f"[STATE] Flushed {progress.description}")
 
     print("\n========================================")
-    print("Done" + (" (stopped early)" if stop_event.is_set() else ""))
+    if exit_reason == "all_conversations_done":
+        print("Done (all pending conversations processed)")
+    else:
+        print(f"Stopped early (reason={exit_reason}; remaining conversations left pending)")
     print(f"Run succeeded conversations:   {run_totals['succeeded']}")
     print(f"Run skipped (empty/short):     {run_totals['skipped']}")
     print(f"Run deferred (over context):   {run_totals['deferred']}")

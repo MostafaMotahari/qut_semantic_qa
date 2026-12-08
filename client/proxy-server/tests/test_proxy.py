@@ -7,7 +7,9 @@ from app.key_pool import (
     classify_upstream_error,
     estimate_request_tokens,
     mask_api_key,
+    mask_proxy_url,
     parse_api_keys,
+    parse_proxy_urls,
 )
 from app.proxy_service import (
     RoundRobinState,
@@ -70,6 +72,23 @@ class TestProxyHelperFunctions(unittest.TestCase):
         self.assertEqual(parse_api_keys("none"), [""])
         self.assertEqual(mask_api_key("AIzaKey1234"), "...1234")
         self.assertEqual(mask_api_key(""), "none")
+
+    def test_parse_and_mask_proxy_urls(self):
+        raw = "http://user1:pass1@1.2.3.4:8080\nhttp://user2:pass2@5.6.7.8:3128\nhttp://user1:pass1@1.2.3.4:8080"
+        parsed = parse_proxy_urls(raw)
+        self.assertEqual(
+            parsed,
+            ["http://user1:pass1@1.2.3.4:8080", "http://user2:pass2@5.6.7.8:3128"],
+        )
+        self.assertEqual(mask_proxy_url(parsed[0]), "http://1.2.3.4:8080")
+        self.assertEqual(mask_proxy_url(""), "direct")
+
+    def test_rpm_free_tier_requests_not_misclassified_as_rpd(self):
+        kind_rpm, cd_rpm, failover_rpm = classify_upstream_error(
+            429,
+            '{"error": {"message": "Quota exceeded for metric generate_content_free_tier_requests, quotaId: GenerateRequestsPerMinutePerProjectPerModel-FreeTier"}}',
+        )
+        self.assertEqual((kind_rpm, cd_rpm, failover_rpm), ("tpm_rate_limit", 60.0, True))
 
     def test_classify_upstream_errors(self):
         kind_tpm, cd_tpm, failover_tpm = classify_upstream_error(
@@ -200,6 +219,72 @@ class TestKeyPoolRotationAndCooldown(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sel_after.candidates, [])
         self.assertEqual(sel_after.exhausted_reason, "tpm_cooldown")
         self.assertGreater(sel_after.wait_seconds, 20.0)
+
+    async def test_proxy_sticky_exclusive_when_proxies_gte_keys_and_rotate_on_fail(self):
+        pool = KeyPoolManager()
+        sec = SimpleNamespace(
+            id=10,
+            name="ai-studio-proxies",
+            model="gemma-4-26b-a4b-it",
+            api_key="key-1111\nkey-2222",
+            proxy_urls=(
+                "http://u:p@10.0.0.1:8080\n"
+                "http://u:p@10.0.0.2:8080\n"
+                "http://u:p@10.0.0.3:8080"
+            ),
+            is_active=True,
+            priority=0,
+            tpm_limit=16000,
+            rpm_limit=0,
+            cooldown_seconds=60,
+        )
+        slots = pool.expand_section_slots([sec])
+        k1, k2 = slots[0], slots[1]
+
+        # Key 1 gets P1 and succeeds -> P1 becomes sticky exclusive to Key 1
+        p1 = await pool.acquire_proxy_for_slot(k1)
+        self.assertEqual(p1.proxy_url, "http://u:p@10.0.0.1:8080")
+        await pool.record_success(
+            k1, reserved_tokens=100, prompt_tokens=100, completion_tokens=10, proxy_slot=p1
+        )
+
+        # Key 2 gets P2 (completely unused), never steals P1
+        p2 = await pool.acquire_proxy_for_slot(k2)
+        self.assertEqual(p2.proxy_url, "http://u:p@10.0.0.2:8080")
+
+        # Suppose P2 fails before succeeding -> rotates Key 2 to completely unused P3
+        await pool.record_proxy_failure(k2, p2, cooldown_sec=120.0, error_msg="ConnectError")
+        p2_retry = await pool.acquire_proxy_for_slot(k2)
+        self.assertEqual(p2_retry.proxy_url, "http://u:p@10.0.0.3:8080")
+
+        # Key 1 still keeps P1 on subsequent requests
+        p1_again = await pool.acquire_proxy_for_slot(k1)
+        self.assertEqual(p1_again.proxy_url, "http://u:p@10.0.0.1:8080")
+
+    async def test_proxy_balanced_when_proxies_lt_keys(self):
+        pool = KeyPoolManager()
+        sec = SimpleNamespace(
+            id=11,
+            name="ai-studio-balanced",
+            model="gemma-4-26b-a4b-it",
+            api_key="k1\nk2\nk3\nk4",
+            proxy_urls="http://u:p@10.0.1.1:8080\nhttp://u:p@10.0.1.2:8080",
+            is_active=True,
+            priority=0,
+            tpm_limit=16000,
+            rpm_limit=0,
+            cooldown_seconds=60,
+        )
+        slots = pool.expand_section_slots([sec])
+        assigned = []
+        for s in slots:
+            ps = await pool.acquire_proxy_for_slot(s)
+            assigned.append(ps.proxy_url)
+            await pool.record_success(
+                s, reserved_tokens=50, prompt_tokens=50, completion_tokens=5, proxy_slot=ps
+            )
+        self.assertEqual(assigned.count("http://u:p@10.0.1.1:8080"), 2)
+        self.assertEqual(assigned.count("http://u:p@10.0.1.2:8080"), 2)
 
 
 class TestRoundRobin(unittest.IsolatedAsyncioTestCase):
@@ -390,6 +475,78 @@ class TestTortoiseORMStats(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(logs[0].key_hint, "...ey-1")
         self.assertTrue(logs[1].is_success)
         self.assertEqual(logs[1].key_hint, "...ey-2")
+
+        await key_pool.reset_cooldowns()
+        await Tortoise.close_connections()
+
+    async def test_handle_proxy_request_rotates_dead_http_proxy(self):
+        from unittest.mock import patch
+        import httpx
+        from tortoise import Tortoise
+        from app.models import ProviderSection, ProxyLog
+        from app.proxy_service import handle_proxy_request, key_pool
+
+        await Tortoise.init(
+            db_url="sqlite://:memory:",
+            modules={"models": ["app.models"]},
+        )
+        await Tortoise.generate_schemas()
+        await key_pool.reset_cooldowns()
+
+        sec = await ProviderSection.create(
+            name="gemma4-http-proxy",
+            base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+            api_key="friend-key-only",
+            proxy_urls="http://u:p@10.10.0.1:8080\nhttp://u:p@10.10.0.2:8080",
+            model="gemma-4-26b-a4b-it",
+            tpm_limit=16000,
+            cooldown_seconds=60,
+            is_active=True,
+        )
+
+        seen_proxies = []
+
+        class _FakeProxyClient:
+            def __init__(self, *args, proxy=None, **kwargs):
+                self.proxy = proxy
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
+
+            async def post(self, url, json=None, headers=None):
+                seen_proxies.append(self.proxy)
+                if self.proxy == "http://u:p@10.10.0.1:8080":
+                    raise httpx.ProxyError("proxy tunnel failed")
+                return httpx.Response(
+                    200,
+                    json={
+                        "id": "cmpl-proxy-ok",
+                        "choices": [{"message": {"content": "{}"}}],
+                        "usage": {"prompt_tokens": 50, "completion_tokens": 10},
+                    },
+                )
+
+        with patch("app.proxy_service.httpx.AsyncClient", _FakeProxyClient):
+            resp = await handle_proxy_request(
+                "/v1/chat/completions",
+                {"model": "gemma-4-26b-a4b-it", "messages": [{"role": "user", "content": "hi"}]},
+            )
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(
+                seen_proxies,
+                ["http://u:p@10.10.0.1:8080", "http://u:p@10.10.0.2:8080"],
+            )
+            self.assertEqual(resp.headers.get("X-Proxy-Via"), "http://10.10.0.2:8080")
+
+        logs = await ProxyLog.filter(section_id=sec.id).order_by("id")
+        self.assertEqual(len(logs), 2)
+        self.assertFalse(logs[0].is_success)
+        self.assertEqual(logs[0].proxy_hint, "http://10.10.0.1:8080")
+        self.assertTrue(logs[1].is_success)
+        self.assertEqual(logs[1].proxy_hint, "http://10.10.0.2:8080")
 
         await key_pool.reset_cooldowns()
         await Tortoise.close_connections()

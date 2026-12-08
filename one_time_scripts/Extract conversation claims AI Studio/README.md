@@ -29,6 +29,7 @@ Separated, containerized claim-extraction pipeline built for **Google AI Studio 
    - **Target Model**: `gemma-4-26b-a4b-it`
    - **Base URL**: `https://generativelanguage.googleapis.com/v1beta/openai`
    - **API Key(s)**: Paste all friends' API keys (one per line or comma-separated)
+   - **HTTP Proxy List**: Paste HTTP proxies (`http://user:pass@ip:port`, one per line) — mapped 1:1 per working key when `proxies >= keys`, or balanced across keys
    - **TPM Limit / Key (60s)**: `15500` (leaves slight headroom under Google's 16K TPM cap)
    - **429 Cooldown (s)**: `60`
 

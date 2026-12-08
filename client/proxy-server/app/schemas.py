@@ -4,7 +4,12 @@ from typing import Any
 
 from pydantic import BaseModel, Field, computed_field
 
-from app.key_pool import mask_api_key, parse_api_keys
+from app.key_pool import (
+    mask_api_key,
+    mask_proxy_url,
+    parse_api_keys,
+    parse_proxy_urls,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -17,6 +22,7 @@ class ProviderSectionCreate(BaseModel):
     name: str = Field(..., max_length=255, description="Unique human-friendly name")
     base_url: str = Field(..., description="Provider base URL (e.g. https://generativelanguage.googleapis.com/v1beta/openai)")
     api_key: str = Field(..., description="Single API key or multiple newline/comma-separated API keys")
+    proxy_urls: str = Field(default="", description="Optional HTTP proxy list (one per line: http://user:pass@ip:port)")
     model: str = Field(..., max_length=255, description="Model identifier (e.g. gemma-4-26b-a4b-it)")
     is_active: bool = Field(default=True)
     priority: int = Field(default=0, description="Lower = tried first")
@@ -33,6 +39,7 @@ class ProviderSectionUpdate(BaseModel):
     name: str | None = Field(default=None, max_length=255)
     base_url: str | None = None
     api_key: str | None = None
+    proxy_urls: str | None = None
     model: str | None = Field(default=None, max_length=255)
     is_active: bool | None = None
     priority: int | None = None
@@ -57,6 +64,7 @@ class ProviderSectionResponse(BaseModel):
     name: str
     base_url: str
     api_key: str
+    proxy_urls: str = ""
     model: str
     is_active: bool
     priority: int
@@ -82,9 +90,19 @@ class ProviderSectionResponse(BaseModel):
         keys = parse_api_keys(self.api_key)
         return [mask_api_key(k) for k in keys if k]
 
+    @computed_field
+    @property
+    def proxy_count(self) -> int:
+        return len(parse_proxy_urls(self.proxy_urls))
+
+    @computed_field
+    @property
+    def masked_proxies(self) -> list[str]:
+        return [mask_proxy_url(p) for p in parse_proxy_urls(self.proxy_urls)]
+
 
 # ---------------------------------------------------------------------------
-# Key Pool Status schemas
+# Key Pool & Proxy Status schemas
 # ---------------------------------------------------------------------------
 
 class KeySlotStatusResponse(BaseModel):
@@ -95,6 +113,7 @@ class KeySlotStatusResponse(BaseModel):
     key_index: int
     total_keys_in_section: int
     key_hint: str
+    sticky_proxy: str = "direct"
     is_active: bool
     status: str
     cooldown_remaining_seconds: int
@@ -109,11 +128,27 @@ class KeySlotStatusResponse(BaseModel):
     last_error: str | None = None
 
 
+class ProxySlotStatusResponse(BaseModel):
+    proxy_id: str
+    section_id: int
+    section_name: str
+    proxy_hint: str
+    assigned_keys_count: int
+    confirmed_keys_count: int
+    status: str
+    cooldown_remaining_seconds: int
+    total_uses: int
+    total_success: int
+    total_failures: int
+    last_error: str | None = None
+
+
 class KeyPoolSummaryResponse(BaseModel):
     total_keys: int
     ready_keys: int
     cooling_keys: int
     items: list[KeySlotStatusResponse]
+    proxies: list[ProxySlotStatusResponse] = []
 
 
 # ---------------------------------------------------------------------------
@@ -128,6 +163,7 @@ class ProxyLogResponse(BaseModel):
     section_id: int | None = None
     section_name: str | None = None
     key_hint: str | None = None
+    proxy_hint: str | None = None
     endpoint: str
     request_model: str | None = None
     resolved_model: str | None = None

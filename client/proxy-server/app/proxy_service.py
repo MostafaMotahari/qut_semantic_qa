@@ -15,6 +15,7 @@ from app.config import settings
 from app.key_pool import (
     KeyPoolManager,
     KeySlot,
+    ProxySlot,
     estimate_request_tokens,
 )
 from app.models import ProviderSection, ProxyLog
@@ -82,6 +83,7 @@ async def save_proxy_log(
     tokens_prompt: int | None = None,
     tokens_completion: int | None = None,
     key_hint: str | None = None,
+    proxy_hint: str | None = None,
 ) -> None:
     """Persist a proxy attempt log entry to the PostgreSQL database via Tortoise ORM."""
     try:
@@ -97,6 +99,7 @@ async def save_proxy_log(
             section_id=section.id if section else None,
             section_name=section.name if section else None,
             key_hint=key_hint,
+            proxy_hint=proxy_hint,
             endpoint=endpoint,
             request_model=request_model,
             resolved_model=resolved_model,
@@ -192,6 +195,7 @@ async def forward_streaming_response(
     response: httpx.Response,
     request_id: uuid.UUID,
     slot: KeySlot,
+    proxy_slot: ProxySlot | None,
     reserved_tokens: int,
     endpoint: str,
     requested_model: str | None,
@@ -201,6 +205,7 @@ async def forward_streaming_response(
 ) -> StreamingResponse:
     """Wrap an active SSE stream and record final log & token reconciliation upon completion."""
     section = slot.section
+    proxy_hint = proxy_slot.proxy_hint if proxy_slot else "direct"
 
     async def stream_generator() -> AsyncGenerator[bytes, None]:
         total_prompt_tokens = None
@@ -238,6 +243,7 @@ async def forward_streaming_response(
                 reserved_tokens=reserved_tokens,
                 prompt_tokens=total_prompt_tokens,
                 completion_tokens=total_comp_tokens,
+                proxy_slot=proxy_slot,
             )
 
             summary = {
@@ -249,6 +255,7 @@ async def forward_streaming_response(
                 request_id=request_id,
                 section=section,
                 key_hint=slot.key_hint,
+                proxy_hint=proxy_hint,
                 endpoint=endpoint,
                 request_model=requested_model,
                 resolved_model=resolved_model,
@@ -272,17 +279,24 @@ async def forward_streaming_response(
             "X-Accel-Buffering": "no",
             "X-Proxy-Provider": section.name,
             "X-Proxy-Key-Hint": slot.key_hint,
+            "X-Proxy-Via": proxy_hint,
             "X-Proxy-Model": resolved_model,
             "X-Proxy-Request-Id": str(request_id),
         },
     )
 
 
+def _new_httpx_client(timeout_sec: float, proxy_url: str | None) -> httpx.AsyncClient:
+    if proxy_url:
+        return httpx.AsyncClient(timeout=timeout_sec, proxy=proxy_url)
+    return httpx.AsyncClient(timeout=timeout_sec)
+
+
 async def handle_proxy_request(
     endpoint: str,
     body: dict[str, Any],
 ) -> Response:
-    """Core proxy dispatch with multi-key TPM-aware rotation, cooldowns, and Tortoise logging."""
+    """Core proxy dispatch with multi-key TPM pacing, sticky/balanced HTTP proxies, and Tortoise logging."""
     request_id = uuid.uuid4()
     requested_model: str | None = body.get("model")
     is_stream: bool = bool(body.get("stream", False))
@@ -298,7 +312,6 @@ async def handle_proxy_request(
     )
 
     if not selection.candidates:
-        # Optional brief local pacing sleep (e.g. <= 5s) when only 60s TPM window is briefly full
         if (
             selection.exhausted_reason == "local_tpm_pacing"
             and selection.wait_seconds <= settings.TPM_PACING_WAIT_SECONDS
@@ -372,170 +385,102 @@ async def handle_proxy_request(
             headers["Authorization"] = f"Bearer {slot.api_key}"
 
         timeout_sec = float(section.timeout_seconds or settings.DEFAULT_TIMEOUT)
-        start_time = time.monotonic()
-        reserved_tokens = await key_pool.reserve_attempt(slot, estimated_tokens)
+        max_proxy_hops = min(len(slot.proxy_urls), 3) if slot.proxy_urls else 1
+        tried_proxy_ids: set[str] = set()
 
-        client = httpx.AsyncClient(timeout=timeout_sec)
+        for proxy_hop in range(max_proxy_hops):
+            proxy_slot = await key_pool.acquire_proxy_for_slot(
+                slot,
+                exclude_proxy_ids=tried_proxy_ids,
+            )
+            if proxy_slot is not None:
+                tried_proxy_ids.add(proxy_slot.proxy_id)
+            proxy_hint = proxy_slot.proxy_hint if proxy_slot else "direct"
+            proxy_url = proxy_slot.proxy_url if proxy_slot else None
 
-        try:
-            if is_stream:
-                req = client.build_request("POST", target_url, json=forward_body, headers=headers)
-                upstream_resp = await client.send(req, stream=True)
+            start_time = time.monotonic()
+            reserved_tokens = await key_pool.reserve_attempt(slot, estimated_tokens)
+            client = _new_httpx_client(timeout_sec, proxy_url)
 
-                if upstream_resp.status_code < 400:
-                    return await forward_streaming_response(
-                        client=client,
-                        response=upstream_resp,
-                        request_id=request_id,
-                        slot=slot,
-                        reserved_tokens=reserved_tokens,
-                        endpoint=endpoint,
-                        requested_model=requested_model,
-                        resolved_model=resolved_model,
-                        request_body=body,
-                        start_time=start_time,
-                    )
+            try:
+                if is_stream:
+                    req = client.build_request("POST", target_url, json=forward_body, headers=headers)
+                    upstream_resp = await client.send(req, stream=True)
 
-                error_bytes = await upstream_resp.aread()
-                await upstream_resp.aclose()
-                await client.aclose()
-
-                latency = int((time.monotonic() - start_time) * 1000)
-                raw_err_text = error_bytes.decode("utf-8", errors="ignore")
-                try:
-                    error_json = json.loads(raw_err_text)
-                except Exception:
-                    error_json = {"raw": raw_err_text[:2000]}
-
-                err_kind, cooldown_sec, should_failover = await key_pool.record_failure(
-                    slot,
-                    status_code=upstream_resp.status_code,
-                    body_text=raw_err_text,
-                    headers=upstream_resp.headers,
-                    max_cooldown=settings.MAX_COOLDOWN_SECONDS,
-                    rpd_cooldown=settings.RPD_COOLDOWN_SECONDS,
-                    auth_cooldown=settings.AUTH_ERROR_COOLDOWN_SECONDS,
-                    transient_cooldown=settings.TRANSIENT_COOLDOWN_SECONDS,
-                )
-                if err_kind != "rpd_quota_exhausted":
-                    saw_rpd_only = False
-
-                last_status_code = upstream_resp.status_code
-                last_error_body = error_json
-                last_error_detail = (
-                    f"Provider '{section.name}' ({slot.key_hint}) returned HTTP "
-                    f"{upstream_resp.status_code} ({err_kind})"
-                )
-                if cooldown_sec > 0:
-                    last_retry_after = int(math.ceil(cooldown_sec))
-
-                await save_proxy_log(
-                    request_id=request_id,
-                    section=section,
-                    key_hint=slot.key_hint,
-                    endpoint=endpoint,
-                    request_model=requested_model,
-                    resolved_model=resolved_model,
-                    request_body=body,
-                    response_body=error_json,
-                    status_code=upstream_resp.status_code,
-                    is_success=False,
-                    error_message=last_error_detail,
-                    latency_ms=latency,
-                )
-
-                if not should_failover:
-                    return Response(
-                        content=error_bytes,
-                        status_code=upstream_resp.status_code,
-                        media_type="application/json",
-                        headers={
-                            "X-Proxy-Provider": section.name,
-                            "X-Proxy-Key-Hint": slot.key_hint,
-                            "X-Proxy-Request-Id": str(request_id),
-                        },
-                    )
-
-                logger.warning(
-                    f"Attempt {attempt + 1}/{len(candidates)} on '{section.name}' ({slot.key_hint}) "
-                    f"failed HTTP {upstream_resp.status_code} [{err_kind}, cooldown={cooldown_sec:.0f}s]. "
-                    "Rotating to next key..."
-                )
-                continue
-
-            else:
-                async with client:
-                    resp = await client.post(target_url, json=forward_body, headers=headers)
-                    latency = int((time.monotonic() - start_time) * 1000)
-
-                    if resp.status_code < 400:
-                        try:
-                            resp_json = resp.json()
-                        except Exception:
-                            resp_json = None
-
-                        prompt_tokens, comp_tokens = extract_usage_tokens(resp_json)
-                        await key_pool.record_success(
-                            slot,
+                    if upstream_resp.status_code < 400:
+                        return await forward_streaming_response(
+                            client=client,
+                            response=upstream_resp,
+                            request_id=request_id,
+                            slot=slot,
+                            proxy_slot=proxy_slot,
                             reserved_tokens=reserved_tokens,
-                            prompt_tokens=prompt_tokens,
-                            completion_tokens=comp_tokens,
+                            endpoint=endpoint,
+                            requested_model=requested_model,
+                            resolved_model=resolved_model,
+                            request_body=body,
+                            start_time=start_time,
                         )
 
+                    error_bytes = await upstream_resp.aread()
+                    await upstream_resp.aclose()
+                    await client.aclose()
+
+                    latency = int((time.monotonic() - start_time) * 1000)
+                    raw_err_text = error_bytes.decode("utf-8", errors="ignore")
+                    try:
+                        error_json = json.loads(raw_err_text)
+                    except Exception:
+                        error_json = {"raw": raw_err_text[:2000]}
+
+                    if upstream_resp.status_code == 407 and proxy_slot is not None:
+                        saw_rpd_only = False
+                        await key_pool.record_proxy_failure(
+                            slot,
+                            proxy_slot,
+                            cooldown_sec=settings.PROXY_FAILURE_COOLDOWN_SECONDS,
+                            error_msg=f"HTTP 407 Proxy Auth: {raw_err_text[:200]}",
+                        )
+                        last_status_code = 502
+                        last_error_body = error_json
+                        last_error_detail = f"HTTP proxy {proxy_hint} returned 407 Proxy Auth Required"
                         await save_proxy_log(
                             request_id=request_id,
                             section=section,
                             key_hint=slot.key_hint,
+                            proxy_hint=proxy_hint,
                             endpoint=endpoint,
                             request_model=requested_model,
                             resolved_model=resolved_model,
                             request_body=body,
-                            response_body=resp_json,
-                            status_code=resp.status_code,
-                            is_success=True,
-                            error_message=None,
+                            response_body=error_json,
+                            status_code=407,
+                            is_success=False,
+                            error_message=last_error_detail,
                             latency_ms=latency,
-                            tokens_prompt=prompt_tokens,
-                            tokens_completion=comp_tokens,
                         )
-
-                        return Response(
-                            content=resp.content,
-                            status_code=resp.status_code,
-                            media_type="application/json",
-                            headers={
-                                "X-Proxy-Provider": section.name,
-                                "X-Proxy-Key-Hint": slot.key_hint,
-                                "X-Proxy-Model": resolved_model,
-                                "X-Proxy-Request-Id": str(request_id),
-                                "X-Proxy-Latency-Ms": str(latency),
-                            },
-                        )
-
-                    raw_err_text = resp.text
-                    try:
-                        resp_json = resp.json()
-                    except Exception:
-                        resp_json = {"raw": raw_err_text[:2000]}
+                        continue
 
                     err_kind, cooldown_sec, should_failover = await key_pool.record_failure(
                         slot,
-                        status_code=resp.status_code,
+                        status_code=upstream_resp.status_code,
                         body_text=raw_err_text,
-                        headers=resp.headers,
+                        headers=upstream_resp.headers,
+                        proxy_slot=proxy_slot,
                         max_cooldown=settings.MAX_COOLDOWN_SECONDS,
                         rpd_cooldown=settings.RPD_COOLDOWN_SECONDS,
                         auth_cooldown=settings.AUTH_ERROR_COOLDOWN_SECONDS,
                         transient_cooldown=settings.TRANSIENT_COOLDOWN_SECONDS,
+                        proxy_cooldown=settings.PROXY_FAILURE_COOLDOWN_SECONDS,
                     )
                     if err_kind != "rpd_quota_exhausted":
                         saw_rpd_only = False
 
-                    last_status_code = resp.status_code
-                    last_error_body = resp_json
+                    last_status_code = upstream_resp.status_code
+                    last_error_body = error_json
                     last_error_detail = (
-                        f"Provider '{section.name}' ({slot.key_hint}) returned HTTP "
-                        f"{resp.status_code} ({err_kind})"
+                        f"Provider '{section.name}' ({slot.key_hint} via {proxy_hint}) returned HTTP "
+                        f"{upstream_resp.status_code} ({err_kind})"
                     )
                     if cooldown_sec > 0:
                         last_retry_after = int(math.ceil(cooldown_sec))
@@ -544,12 +489,13 @@ async def handle_proxy_request(
                         request_id=request_id,
                         section=section,
                         key_hint=slot.key_hint,
+                        proxy_hint=proxy_hint,
                         endpoint=endpoint,
                         request_model=requested_model,
                         resolved_model=resolved_model,
                         request_body=body,
-                        response_body=resp_json,
-                        status_code=resp.status_code,
+                        response_body=error_json,
+                        status_code=upstream_resp.status_code,
                         is_success=False,
                         error_message=last_error_detail,
                         latency_ms=latency,
@@ -557,58 +503,217 @@ async def handle_proxy_request(
 
                     if not should_failover:
                         return Response(
-                            content=resp.content,
-                            status_code=resp.status_code,
+                            content=error_bytes,
+                            status_code=upstream_resp.status_code,
                             media_type="application/json",
                             headers={
                                 "X-Proxy-Provider": section.name,
                                 "X-Proxy-Key-Hint": slot.key_hint,
+                                "X-Proxy-Via": proxy_hint,
                                 "X-Proxy-Request-Id": str(request_id),
                             },
                         )
 
                     logger.warning(
-                        f"Attempt {attempt + 1}/{len(candidates)} on '{section.name}' ({slot.key_hint}) "
-                        f"failed HTTP {resp.status_code} [{err_kind}, cooldown={cooldown_sec:.0f}s]. "
-                        "Rotating to next key..."
+                        f"Attempt {attempt + 1}/{len(candidates)} on '{section.name}' "
+                        f"({slot.key_hint} via {proxy_hint}) failed HTTP {upstream_resp.status_code} "
+                        f"[{err_kind}, cooldown={cooldown_sec:.0f}s]. Rotating..."
                     )
-                    continue
+                    break  # Move to next API key
 
-        except (httpx.TimeoutException, httpx.ConnectError, httpx.RequestError) as net_err:
-            saw_rpd_only = False
-            latency = int((time.monotonic() - start_time) * 1000)
-            err_msg = f"{type(net_err).__name__}: {str(net_err)}"
-            last_status_code = 504 if isinstance(net_err, httpx.TimeoutException) else 502
-            last_error_detail = f"Provider '{section.name}' ({slot.key_hint}) network error: {err_msg}"
-            last_error_body = {"error": err_msg}
+                else:
+                    async with client:
+                        resp = await client.post(target_url, json=forward_body, headers=headers)
+                        latency = int((time.monotonic() - start_time) * 1000)
 
-            await key_pool.record_failure(
-                slot,
-                status_code=last_status_code,
-                body_text=err_msg,
-                transient_cooldown=settings.TRANSIENT_COOLDOWN_SECONDS,
-            )
+                        if resp.status_code < 400:
+                            try:
+                                resp_json = resp.json()
+                            except Exception:
+                                resp_json = None
 
-            await save_proxy_log(
-                request_id=request_id,
-                section=section,
-                key_hint=slot.key_hint,
-                endpoint=endpoint,
-                request_model=requested_model,
-                resolved_model=resolved_model,
-                request_body=body,
-                response_body=last_error_body,
-                status_code=last_status_code,
-                is_success=False,
-                error_message=last_error_detail,
-                latency_ms=latency,
-            )
+                            prompt_tokens, comp_tokens = extract_usage_tokens(resp_json)
+                            await key_pool.record_success(
+                                slot,
+                                reserved_tokens=reserved_tokens,
+                                prompt_tokens=prompt_tokens,
+                                completion_tokens=comp_tokens,
+                                proxy_slot=proxy_slot,
+                            )
 
-            logger.warning(
-                f"Attempt {attempt + 1}/{len(candidates)} on '{section.name}' ({slot.key_hint}) "
-                f"encountered network error: {err_msg}. Rotating to next key..."
-            )
-            continue
+                            await save_proxy_log(
+                                request_id=request_id,
+                                section=section,
+                                key_hint=slot.key_hint,
+                                proxy_hint=proxy_hint,
+                                endpoint=endpoint,
+                                request_model=requested_model,
+                                resolved_model=resolved_model,
+                                request_body=body,
+                                response_body=resp_json,
+                                status_code=resp.status_code,
+                                is_success=True,
+                                error_message=None,
+                                latency_ms=latency,
+                                tokens_prompt=prompt_tokens,
+                                tokens_completion=comp_tokens,
+                            )
+
+                            return Response(
+                                content=resp.content,
+                                status_code=resp.status_code,
+                                media_type="application/json",
+                                headers={
+                                    "X-Proxy-Provider": section.name,
+                                    "X-Proxy-Key-Hint": slot.key_hint,
+                                    "X-Proxy-Via": proxy_hint,
+                                    "X-Proxy-Model": resolved_model,
+                                    "X-Proxy-Request-Id": str(request_id),
+                                    "X-Proxy-Latency-Ms": str(latency),
+                                },
+                            )
+
+                        raw_err_text = resp.text
+                        try:
+                            resp_json = resp.json()
+                        except Exception:
+                            resp_json = {"raw": raw_err_text[:2000]}
+
+                        if resp.status_code == 407 and proxy_slot is not None:
+                            saw_rpd_only = False
+                            await key_pool.record_proxy_failure(
+                                slot,
+                                proxy_slot,
+                                cooldown_sec=settings.PROXY_FAILURE_COOLDOWN_SECONDS,
+                                error_msg=f"HTTP 407 Proxy Auth: {raw_err_text[:200]}",
+                            )
+                            last_status_code = 502
+                            last_error_body = resp_json
+                            last_error_detail = f"HTTP proxy {proxy_hint} returned 407 Proxy Auth Required"
+                            await save_proxy_log(
+                                request_id=request_id,
+                                section=section,
+                                key_hint=slot.key_hint,
+                                proxy_hint=proxy_hint,
+                                endpoint=endpoint,
+                                request_model=requested_model,
+                                resolved_model=resolved_model,
+                                request_body=body,
+                                response_body=resp_json,
+                                status_code=407,
+                                is_success=False,
+                                error_message=last_error_detail,
+                                latency_ms=latency,
+                            )
+                            continue
+
+                        err_kind, cooldown_sec, should_failover = await key_pool.record_failure(
+                            slot,
+                            status_code=resp.status_code,
+                            body_text=raw_err_text,
+                            headers=resp.headers,
+                            proxy_slot=proxy_slot,
+                            max_cooldown=settings.MAX_COOLDOWN_SECONDS,
+                            rpd_cooldown=settings.RPD_COOLDOWN_SECONDS,
+                            auth_cooldown=settings.AUTH_ERROR_COOLDOWN_SECONDS,
+                            transient_cooldown=settings.TRANSIENT_COOLDOWN_SECONDS,
+                            proxy_cooldown=settings.PROXY_FAILURE_COOLDOWN_SECONDS,
+                        )
+                        if err_kind != "rpd_quota_exhausted":
+                            saw_rpd_only = False
+
+                        last_status_code = resp.status_code
+                        last_error_body = resp_json
+                        last_error_detail = (
+                            f"Provider '{section.name}' ({slot.key_hint} via {proxy_hint}) returned HTTP "
+                            f"{resp.status_code} ({err_kind})"
+                        )
+                        if cooldown_sec > 0:
+                            last_retry_after = int(math.ceil(cooldown_sec))
+
+                        await save_proxy_log(
+                            request_id=request_id,
+                            section=section,
+                            key_hint=slot.key_hint,
+                            proxy_hint=proxy_hint,
+                            endpoint=endpoint,
+                            request_model=requested_model,
+                            resolved_model=resolved_model,
+                            request_body=body,
+                            response_body=resp_json,
+                            status_code=resp.status_code,
+                            is_success=False,
+                            error_message=last_error_detail,
+                            latency_ms=latency,
+                        )
+
+                        if not should_failover:
+                            return Response(
+                                content=resp.content,
+                                status_code=resp.status_code,
+                                media_type="application/json",
+                                headers={
+                                    "X-Proxy-Provider": section.name,
+                                    "X-Proxy-Key-Hint": slot.key_hint,
+                                    "X-Proxy-Via": proxy_hint,
+                                    "X-Proxy-Request-Id": str(request_id),
+                                },
+                            )
+
+                        logger.warning(
+                            f"Attempt {attempt + 1}/{len(candidates)} on '{section.name}' "
+                            f"({slot.key_hint} via {proxy_hint}) failed HTTP {resp.status_code} "
+                            f"[{err_kind}, cooldown={cooldown_sec:.0f}s]. Rotating..."
+                        )
+                        break  # Move to next API key
+
+            except (httpx.TimeoutException, httpx.ConnectError, httpx.ProxyError, httpx.RequestError) as net_err:
+                saw_rpd_only = False
+                latency = int((time.monotonic() - start_time) * 1000)
+                err_msg = f"{type(net_err).__name__}: {str(net_err)}"
+                last_status_code = 504 if isinstance(net_err, httpx.TimeoutException) else 502
+                last_error_detail = (
+                    f"Provider '{section.name}' ({slot.key_hint} via {proxy_hint}) network error: {err_msg}"
+                )
+                last_error_body = {"error": err_msg}
+
+                if proxy_slot is not None:
+                    # Proxy/network error: rotate to an unused/least-used proxy without blaming API key
+                    await key_pool.record_proxy_failure(
+                        slot,
+                        proxy_slot,
+                        cooldown_sec=settings.PROXY_FAILURE_COOLDOWN_SECONDS,
+                        error_msg=err_msg,
+                    )
+                else:
+                    await key_pool.record_failure(
+                        slot,
+                        status_code=last_status_code,
+                        body_text=err_msg,
+                        transient_cooldown=settings.TRANSIENT_COOLDOWN_SECONDS,
+                    )
+
+                await save_proxy_log(
+                    request_id=request_id,
+                    section=section,
+                    key_hint=slot.key_hint,
+                    proxy_hint=proxy_hint,
+                    endpoint=endpoint,
+                    request_model=requested_model,
+                    resolved_model=resolved_model,
+                    request_body=body,
+                    response_body=last_error_body,
+                    status_code=last_status_code,
+                    is_success=False,
+                    error_message=last_error_detail,
+                    latency_ms=latency,
+                )
+
+                logger.warning(
+                    f"Attempt {attempt + 1}/{len(candidates)} hop {proxy_hop + 1}/{max_proxy_hops} on "
+                    f"'{section.name}' ({slot.key_hint} via {proxy_hint}) network/proxy error: {err_msg}. Rotating..."
+                )
+                continue
 
     logger.error(f"All {len(candidates)} key slot(s) failed for request {request_id}")
     resp_headers = {"X-Proxy-Request-Id": str(request_id)}
@@ -623,7 +728,7 @@ async def handle_proxy_request(
 
     payload_error: dict[str, Any] = {
         "message": (
-            f"All configured provider keys exhausted daily quota (RPD)."
+            "All configured provider keys exhausted daily quota (RPD)."
             if err_type == "daily_quota_exhausted"
             else (
                 f"All configured provider keys are temporarily rate-limited. Retry after {last_retry_after or 60}s."

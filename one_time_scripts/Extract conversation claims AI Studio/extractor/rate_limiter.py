@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
+import json
+import re
 import time
 from typing import Mapping
 
@@ -18,10 +20,9 @@ DAILY_QUOTA_MARKERS = (
     "requests per day",
     "daily limit",
     "daily quota",
-    "rpd",
-    "quota exceeded for quota metric 'generate_content_free_tier_requests'",
     "generaterequestsperday",
 )
+_RPD_WORD_RE = re.compile(r"\brpd\b")
 
 SCHEMA_ERROR_MARKERS = (
     "additionalproperties",
@@ -236,8 +237,6 @@ def classify_api_error(status_code: int, body_text: str) -> str:
 
     if status_code == 429:
         try:
-            import json
-
             parsed = json.loads(body_text or "{}")
             err_obj = parsed.get("error") if isinstance(parsed, dict) else None
             err_type = str(err_obj.get("type") or "").lower() if isinstance(err_obj, dict) else ""
@@ -247,7 +246,7 @@ def classify_api_error(status_code: int, body_text: str) -> str:
                 return "daily_quota_exhausted"
         except Exception:
             pass
-        if any(m in lowered for m in DAILY_QUOTA_MARKERS):
+        if any(m in lowered for m in DAILY_QUOTA_MARKERS) or _RPD_WORD_RE.search(lowered):
             return "daily_quota_exhausted"
         return "rate_limit"
 
