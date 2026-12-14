@@ -710,11 +710,11 @@
       <!-- Sample Prompt Chips -->
       <div class="chips-row">
         <span class="chips-label">نمونه پرسش‌ها:</span>
-        <button class="chip" onclick="setQuery('استاد سید جعفر هاشمی')">استاد سید جعفر هاشمی</button>
-        <button class="chip" onclick="setQuery('کسی با استاد فیروزی درس داشته؟')">استاد فیروزی</button>
-        <button class="chip" onclick="setQuery('سرویس دانشگاه کِی حرکت میکنه؟')">سرویس دانشگاه</button>
-        <button class="chip" onclick="setQuery('پروژه هوش مصنوعی با کی بردارم؟')">پروژه هوش مصنوعی</button>
-        <button class="chip" onclick="setQuery('رزرو غذا و سلف سرویس')">سلف و غذا</button>
+        <button class="chip" onclick="setQuery('برای درس ریاضی یک کدوم رو بردارم؟')">انتخاب استاد ریاضی یک</button>
+        <button class="chip" onclick="setQuery('امتحان مدار منطقی دکتر فیروزی سخته؟')">امتحان مدار فیروزی</button>
+        <button class="chip" onclick="setQuery('ریاضی ۱ رو با رضایی بردارم و فیزیک ۱ با احمدی، امتحانشون چطوره؟')">مقایسه چند درس و استاد</button>
+        <button class="chip" onclick="setQuery('شرایط حذف اضطراری و مهلتش چیه؟')">قوانین حذف اضطراری</button>
+        <button class="chip" onclick="setQuery('درباره دکتر محمدی چی میگن؟')">تست ابهام نام (تعاملی)</button>
       </div>
     </section>
 
@@ -725,20 +725,20 @@
         <div id="metricTime" class="metric-value">-</div>
       </div>
       <div class="metric-card">
-        <div class="metric-label">پیام‌های منتخب (Step 2)</div>
-        <div id="metricHits" class="metric-value">-</div>
+        <div class="metric-label">حالت Planner (Step 2)</div>
+        <div id="metricMode" class="metric-value" style="font-size: 1rem;">-</div>
       </div>
       <div class="metric-card">
-        <div class="metric-label">گفتگوهای بازسازی‌شده (Step 3)</div>
-        <div id="metricThreads" class="metric-value">-</div>
+        <div class="metric-label">تعداد Sub-Query</div>
+        <div id="metricSubqueries" class="metric-value">-</div>
       </div>
       <div class="metric-card">
-        <div class="metric-label">تأییدشده توسط Decider (Step 4)</div>
+        <div class="metric-label">ادعاهای منتخب (Claims)</div>
         <div id="metricKept" class="metric-value" style="color: var(--success);">-</div>
       </div>
       <div class="metric-card">
-        <div class="metric-label">هرس‌شده / نامرتبط (Pruned)</div>
-        <div id="metricPruned" class="metric-value" style="color: var(--danger);">-</div>
+        <div class="metric-label">بررسی/هرس Mizan</div>
+        <div id="metricPruned" class="metric-value" style="color: var(--warning);">-</div>
       </div>
     </div>
 
@@ -753,7 +753,7 @@
     <div id="stepsContainer" class="steps-container">
       <div class="empty-state">
         <p>برای شروع، پرسش خود را در کادر بالا وارد کرده و دکمه <strong>«اجرای Workflow»</strong> را بزنید.</p>
-        <p style="font-size: 0.85rem; margin-top: 6px;">تمام مراحل خط لوله (Embedding، جستجوی معنایی، بازسازی گفتگو و مدل تصمیم‌گیرنده) به صورت آکاردئونی و با جزئیات کامل نمایش داده خواهند شد.</p>
+        <p style="font-size: 0.85rem; margin-top: 6px;">مراحل Claim-Graph RAG (لینک کاتالوگ، Query Planner، اجرای زیرپرسش‌ها/گراف و استخراج نقل‌قول‌های منبع) به‌صورت کامل نمایش داده می‌شوند.</p>
       </div>
     </div>
   </div>
@@ -796,6 +796,8 @@
       runPipeline();
     }
 
+    let pendingOverridePlan = null;
+
     async function testConnection() {
       const url = baseUrlInput.value.trim();
       const apiKey = apiKeyInput.value.trim();
@@ -809,12 +811,12 @@
           body: JSON.stringify({ base_url: url, api_key: apiKey })
         });
         const data = await resp.json();
-        if (data.embedding_ok && data.systemone_ok) {
+        if (data.embedding_ok && data.planner_ok) {
           connStatus.className = "badge badge-success";
-          connStatus.textContent = "All Endpoints Ready";
+          connStatus.textContent = data.systemone_ok ? "All Endpoints Ready" : "Embed + Planner Ready";
         } else if (data.embedding_ok) {
           connStatus.className = "badge badge-warning";
-          connStatus.textContent = "Embedding OK, SystemOne Error";
+          connStatus.textContent = "Embedding OK (Planner Unreachable)";
         } else {
           connStatus.className = "badge badge-danger";
           connStatus.textContent = "Endpoint Unreachable";
@@ -839,7 +841,12 @@
       });
     }
 
-    async function runPipeline() {
+    async function resolveClarification(entityIds) {
+      if (!pendingOverridePlan) return;
+      await runPipeline({ overridePlan: pendingOverridePlan, selectedEntityIds: entityIds });
+    }
+
+    async function runPipeline(opts = {}) {
       const query = queryInput.value.trim();
       const baseUrl = baseUrlInput.value.trim();
       const apiKey = apiKeyInput.value.trim();
@@ -858,20 +865,24 @@
       stepsContainer.innerHTML = `
         <div class="empty-state">
           <span class="spinner" style="width: 28px; height: 28px; border-width: 3px; margin-bottom: 12px;"></span>
-          <p>در حال اجرای مراحل خط لوله...</p>
+          <p>در حال اجرای Query Planner و بازیابی از گراف ادعاها...</p>
         </div>
       `;
 
       try {
+        const bodyPayload = {
+          query: query,
+          base_url: baseUrl,
+          api_key: apiKey,
+          top_n: topN
+        };
+        if (opts.overridePlan) bodyPayload.override_plan = opts.overridePlan;
+        if (opts.selectedEntityIds) bodyPayload.selected_entity_ids = opts.selectedEntityIds;
+
         const resp = await fetch("/api/pipeline", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            query: query,
-            base_url: baseUrl,
-            api_key: apiKey,
-            top_n: topN
-          })
+          body: JSON.stringify(bodyPayload)
         });
 
         const data = await resp.json();
@@ -887,7 +898,6 @@
             </div>
             <div class="step-content">
               <p style="color: #f87171; margin-bottom: 10px;">${err.message}</p>
-              <p style="font-size: 0.85rem; color: var(--text-dim);">لطفاً از برقراری ارتباط سرور پایتون و در دسترس بودن آدرس Colab/Cloudflare اطمینان حاصل فرمایید.</p>
             </div>
           </div>
         `;
@@ -906,11 +916,11 @@
             <div class="step-header">
               <div class="step-title-group">
                 <span class="step-number" style="background: var(--danger);">!</span>
-                <span class="step-title">خطا در Step ${data.error_step || "Workflow"}</span>
+                <span class="step-title">خطا در اجرای Workflow</span>
               </div>
             </div>
             <div class="step-content">
-              <p style="color: #f87171;">${data.error || "خطای ناشناخته رخ داد."}</p>
+              <p style="color: #f87171;">${escapeHtml(data.error || "خطای ناشناخته رخ داد.")}</p>
               <div class="code-preview" style="margin-top: 12px;">
                 ${escapeHtml(JSON.stringify(data, null, 2))}
               </div>
@@ -920,145 +930,159 @@
         return;
       }
 
-      // Update metrics
+      const s1 = data.step1_grounding || {};
+      const s2 = data.step2_plan || {};
+      const s3 = data.step3_execution || {};
+      const s4 = data.step4_context || {};
+      const plan = data.plan || s2.plan || {};
+      const diag = s2.diagnostics || {};
+
       metricsRow.style.display = "grid";
       accordionControls.style.display = "flex";
       document.getElementById("metricTime").textContent = `${data.total_elapsed_ms}ms`;
-      document.getElementById("metricHits").textContent = data.step2_search.count;
-      document.getElementById("metricThreads").textContent = data.step3_threads.thread_count;
-      document.getElementById("metricKept").textContent = data.final_kept_count;
-      document.getElementById("metricPruned").textContent = data.final_pruned_count;
-
-      const s1 = data.step1_embedding;
-      const s2 = data.step2_search;
-      const s3 = data.step3_threads;
-      const s4 = data.step4_decider;
+      document.getElementById("metricMode").textContent = `${plan.mode || "-"} (${plan.planner_source || "-"})`;
+      document.getElementById("metricSubqueries").textContent = (plan.sub_queries || []).length;
+      document.getElementById("metricKept").textContent = data.total_claims_kept || 0;
+      document.getElementById("metricPruned").textContent = `${s3.decider_checked || 0} / ${s3.decider_pruned || 0}`;
 
       let html = "";
 
-      // Step 1: Query Embedding
+      // Interactive Clarification Card
+      if (data.needs_clarification && (data.ambiguous_groups || []).length > 0) {
+        pendingOverridePlan = plan;
+        const grp = data.ambiguous_groups[0];
+        const allIds = (grp.candidates || []).map(c => c.entity_id).filter(Boolean);
+        const btns = (grp.candidates || []).map(c => `
+          <button class="chip" style="padding: 8px 14px; font-size: 0.9rem; border-color: var(--accent);"
+                  onclick="resolveClarification([${c.entity_id}])">
+            ${escapeHtml(c.canonical_name)} (${escapeHtml(c.entity_type || "مورد")})
+          </button>
+        `).join("");
+        html += `
+          <div class="step-card open" style="border-color: var(--warning);">
+            <div class="step-header">
+              <div class="step-title-group">
+                <span class="step-number" style="background: var(--warning);">?</span>
+                <span class="step-title">نیاز به شفاف‌سازی تعاملی برای «${escapeHtml(grp.mention)}»</span>
+              </div>
+            </div>
+            <div class="step-content">
+              <p style="margin-bottom: 12px;">چند مورد هم‌نام در آرشیو یافت شد. یکی را انتخاب کنید:</p>
+              <div class="chips-row">
+                ${btns}
+                <button class="chip" style="padding: 8px 14px; font-size: 0.9rem; border-color: var(--success);"
+                        onclick='resolveClarification(${JSON.stringify(allIds)})'>
+                  🔎 بررسی همه موارد بالا
+                </button>
+              </div>
+            </div>
+          </div>
+        `;
+      } else {
+        pendingOverridePlan = null;
+      }
+
+      // Step 1: Catalog Grounding
+      const candRows = (s1.candidate_entities || []).map((e, idx) => `
+        <tr>
+          <td>${idx + 1}</td>
+          <td>${escapeHtml(e.canonical_name)}</td>
+          <td><span class="badge badge-info">${escapeHtml(e.entity_type || "-")}</span></td>
+          <td>${e.claim_count}</td>
+          <td>${Number(e.lexical_score || 0).toFixed(3)}</td>
+          <td>${Number(e.semantic_score || 0).toFixed(3)}</td>
+          <td><strong>${Number(e.combined_score || 0).toFixed(3)}</strong></td>
+        </tr>
+      `).join("");
+
       html += `
         <div class="step-card open" id="step1Card">
           <div class="step-header" onclick="toggleStep(document.getElementById('step1Card'))">
             <div class="step-title-group">
               <span class="step-number">1</span>
-              <span class="step-title">تولید Embedding پرسش (Diba-Embed)</span>
+              <span class="step-title">لینک اولیه به کاتالوگ موجودیت‌ها و موضوعات (Catalog Grounding)</span>
             </div>
             <div class="step-badges">
-              <span class="badge badge-success">${s1.elapsed_ms}ms</span>
-              <span class="badge badge-info">${s1.dimension} dimensions</span>
-              <svg class="chevron" viewBox="0 0 20 20" fill="currentColor">
-                <path fill-rule="evenodd" d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z" clip-rule="evenodd"/>
-              </svg>
-            </div>
-          </div>
-          <div class="step-content">
-            <p style="font-size: 0.85rem; color: var(--text-dim); margin-bottom: 10px;">
-              اندپوینت استفاده‌شده: <code style="color: #60a5fa; direction: ltr; display: inline-block;">${s1.endpoint_used}</code>
-            </p>
-            <p style="font-size: 0.88rem; margin-bottom: 8px;">پیش‌نمایش ۵ درایه اول بردار نرمال‌شده:</p>
-            <div class="code-preview">
-              [${(s1.preview || []).map(v => v.toFixed(6)).join(", ")} ...]
-            </div>
-          </div>
-        </div>
-      `;
-
-      // Step 2: Semantic Vector Search
-      let tableRows = s2.hits.map((h, i) => {
-        const pct = Math.round(h.similarity * 100);
-        return `
-          <tr>
-            <td style="text-align: center; color: var(--text-dim);">${i + 1}</td>
-            <td>
-              <div class="score-bar">
-                <span>${h.similarity.toFixed(4)}</span>
-                <div class="score-fill" style="width: ${pct}px;"></div>
-              </div>
-            </td>
-            <td style="font-family: var(--font-mono); color: #c084fc;">#${h.id}</td>
-            <td style="color: var(--text-dim); font-size: 0.8rem;">${h.date}</td>
-            <td style="color: #93c5fd; font-weight: 500;">${escapeHtml(h.sender_name)}</td>
-            <td style="font-family: var(--font-mono); color: #fbbf24;">${h.reply_root_id ? '#' + h.reply_root_id : '<span style="color: var(--text-dim)">Standalone</span>'}</td>
-            <td style="max-width: 420px;">${escapeHtml(h.text)}</td>
-          </tr>
-        `;
-      }).join("");
-
-      html += `
-        <div class="step-card open" id="step2Card">
-          <div class="step-header" onclick="toggleStep(document.getElementById('step2Card'))">
-            <div class="step-title-group">
-              <span class="step-number">2</span>
-              <span class="step-title">جستجوی شباهت کسینوسی در PostgreSQL (pgvector HNSW)</span>
-            </div>
-            <div class="step-badges">
-              <span class="badge badge-success">${s2.elapsed_ms}ms</span>
-              <span class="badge badge-info">${s2.count} کاندید برتر</span>
-              <svg class="chevron" viewBox="0 0 20 20" fill="currentColor">
-                <path fill-rule="evenodd" d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z" clip-rule="evenodd"/>
-              </svg>
+              <span class="badge badge-success">${s1.elapsed_ms || 0}ms</span>
+              <span class="badge badge-info">${s1.catalog_entities || 0} entities / ${s1.catalog_topics || 0} topics</span>
             </div>
           </div>
           <div class="step-content">
             <div class="data-table-wrapper">
               <table class="data-table">
                 <thead>
-                  <tr>
-                    <th style="width: 40px; text-align: center;">#</th>
-                    <th>شباهت (Score)</th>
-                    <th>Message ID</th>
-                    <th>تاریخ</th>
-                    <th>فرستنده</th>
-                    <th>Reply Root</th>
-                    <th>متن پیام</th>
-                  </tr>
+                  <tr><th>#</th><th>موجودیت</th><th>نوع</th><th>تعداد ادعا</th><th>Lexical</th><th>Semantic</th><th>Combined</th></tr>
                 </thead>
-                <tbody>
-                  ${tableRows}
-                </tbody>
+                <tbody>${candRows || '<tr><td colspan="7">کاندیدی یافت نشد</td></tr>'}</tbody>
               </table>
             </div>
           </div>
         </div>
       `;
 
-      // Step 3: Conversation Thread Reconstruction
-      let threadsHtml = s3.threads.map(t => {
-        let msgList = t.messages.map(m => `
-          <div class="chat-bubble ${m.is_semantic_hit ? 'is-hit' : ''}">
-            <div class="chat-bubble-meta">
-              <span class="chat-bubble-sender">
-                ${escapeHtml(m.sender)}
-                ${m.is_semantic_hit ? '<span class="badge badge-info" style="margin-right: 6px;">🎯 تطابق معنایی</span>' : ''}
-              </span>
-              <span>
-                ${m.reply_to ? `<span style="margin-left: 8px;">در پاسخ به #${m.reply_to}</span>` : ''}
-                <span>${m.date} | #${m.id}</span>
-              </span>
+      // Step 2: Query Planner
+      html += `
+        <div class="step-card open" id="step2Card">
+          <div class="step-header" onclick="toggleStep(document.getElementById('step2Card'))">
+            <div class="step-title-group">
+              <span class="step-number">2</span>
+              <span class="step-title">Query Planner (مسیر: ${escapeHtml(plan.planner_source || "-")} | مدل: ${escapeHtml(diag.planner_model || "Fast/Heuristic")})</span>
             </div>
-            <div class="chat-bubble-text">${escapeHtml(m.text)}</div>
+            <div class="step-badges">
+              <span class="badge badge-success">${s2.elapsed_ms || 0}ms</span>
+              <span class="badge badge-info">${escapeHtml(plan.mode || "-")}</span>
+            </div>
+          </div>
+          <div class="step-content">
+            <p style="margin-bottom: 8px;"><strong>Triggers:</strong> ${(diag.triggers || []).join(", ") || "none (fast path)"}</p>
+            <p style="margin-bottom: 10px;"><strong>بازنویسی سؤال:</strong> ${escapeHtml(plan.rewritten_query || "")}</p>
+            <div class="code-preview">${escapeHtml(JSON.stringify(plan, null, 2))}</div>
+          </div>
+        </div>
+      `;
+
+      // Step 3: Claim-Graph Execution
+      const sqHtml = (s3.subquery_results || []).map(sq => {
+        if (sq.mode === "discovery") {
+          const cards = (sq.discovered_candidates || []).map(c => {
+            const claimsHtml = (c.claims || []).map(cl => `
+              <div class="chat-bubble">
+                <div class="chat-bubble-meta">
+                  <span>${escapeHtml(cl.claim_type || "-")} | ${escapeHtml(cl.sentiment || "-")} | امتیاز: ${Number(cl.final_score).toFixed(3)}</span>
+                  <span>${escapeHtml(cl.latest_date || "-")}</span>
+                </div>
+                <div class="chat-bubble-text">${escapeHtml(cl.claim_text)}</div>
+              </div>
+            `).join("");
+            return `
+              <div class="thread-card">
+                <div class="thread-header">
+                  <strong style="color: #60a5fa;">${escapeHtml(c.canonical_name)}</strong>
+                  <span class="badge badge-success">مجموع: ${c.total_claims} (+${c.pos_count} / -${c.neg_count} / ~${c.mix_count}) | امتیاز بیزین: ${c.bayesian_score}</span>
+                </div>
+                <div class="thread-messages">${claimsHtml}</div>
+              </div>
+            `;
+          }).join("");
+          return `<h4 style="margin: 10px 0; color: #c084fc;">${escapeHtml(sq.label)} (Discovery)</h4>${cards}`;
+        }
+
+        const claimsHtml = (sq.claims || []).map(cl => `
+          <div class="chat-bubble">
+            <div class="chat-bubble-meta">
+              <span>${escapeHtml(cl.claim_type || "-")} | ${escapeHtml(cl.sentiment || "-")} | موضوع: ${(cl.matched_topics || []).join(", ") || "-"} | امتیاز: ${Number(cl.final_score).toFixed(3)}</span>
+              <span>${escapeHtml(cl.latest_date || "-")} | تکرار: ${cl.support_count}</span>
+            </div>
+            <div class="chat-bubble-text">${escapeHtml(cl.claim_text)}</div>
           </div>
         `).join("");
-
         return `
           <div class="thread-card">
             <div class="thread-header">
-              <div>
-                <strong style="color: #60a5fa; font-size: 0.98rem;">گفتگوی #${t.root_id}</strong>
-                <span class="badge badge-muted" style="margin-right: 8px;">${t.message_count} پیام در زنجیره</span>
-              </div>
-              <div>
-                <span class="badge badge-success">بالاترین شباهت: ${t.best_similarity.toFixed(4)}</span>
-              </div>
+              <strong style="color: #60a5fa;">${escapeHtml(sq.label)}</strong>
+              <span class="badge badge-info">Rung ${sq.rung_used} | ${(sq.claims || []).length} ادعا</span>
             </div>
-            <div class="thread-messages">
-              ${msgList}
-            </div>
-            <details style="margin-top: 14px;">
-              <summary style="font-size: 0.78rem; color: var(--text-dim); cursor: pointer;">مشاهده متن یکپارچه ارسالی به مدل</summary>
-              <div class="code-preview" style="margin-top: 8px;">${escapeHtml(t.combined_text)}</div>
-            </details>
+            <div class="thread-messages">${claimsHtml || "<p>ادعایی یافت نشد.</p>"}</div>
           </div>
         `;
       }).join("");
@@ -1068,137 +1092,31 @@
           <div class="step-header" onclick="toggleStep(document.getElementById('step3Card'))">
             <div class="step-title-group">
               <span class="step-number">3</span>
-              <span class="step-title">بازسازی کامل گفتگوها بر اساس reply_root_id</span>
+              <span class="step-title">اجرای گراف ادعاها، رتبه‌بندی و استخراج نقل‌قول‌ها</span>
             </div>
             <div class="step-badges">
-              <span class="badge badge-success">${s3.elapsed_ms}ms</span>
-              <span class="badge badge-info">${s3.thread_count} گفتگو تشکیل شد</span>
-              <svg class="chevron" viewBox="0 0 20 20" fill="currentColor">
-                <path fill-rule="evenodd" d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z" clip-rule="evenodd"/>
-              </svg>
+              <span class="badge badge-success">${s3.elapsed_ms || 0}ms</span>
+              <span class="badge badge-info">${data.total_claims_kept || 0} ادعای نهایی</span>
             </div>
           </div>
-          <div class="step-content">
-            ${threadsHtml}
-          </div>
+          <div class="step-content">${sqHtml || "<p>نتیجه‌ای اجرا نشد.</p>"}</div>
         </div>
       `;
 
-      // Step 4: Decider / Pruning Model
-      let deciderList = (s4.decisions || []).map((dec, idx) => {
-        const isKept = dec.is_relevant;
-        const statusClass = isKept ? "kept" : "pruned";
-        const pillText = isKept ? "تأییدشده (KEPT)" : "هرس‌شده (PRUNED)";
-
-        return `
-          <div class="decider-card ${statusClass}">
-            <div class="decider-top">
-              <div>
-                <strong style="color: #e2e8f0;">ارزیابی گفتگوی #${dec.root_id}</strong>
-                <span class="badge ${isKept ? 'badge-success' : 'badge-danger'}" style="margin-right: 8px;">
-                  اطمینان: ${Math.round((dec.confidence || 0) * 100)}%
-                </span>
-              </div>
-              <span class="verdict-pill ${statusClass}">${pillText}</span>
-            </div>
-
-            <div class="name-alert">
-              <span>⚠️ <strong>بررسی هویت و نام:</strong> ${escapeHtml(dec.reason || "بررسی دقیق تطابق شخص و مفید بودن محتوا")}</span>
-            </div>
-
-            <details style="margin-top: 10px;">
-              <summary style="font-size: 0.78rem; color: var(--text-dim); cursor: pointer;">
-                مشاهده پرامپت ارسالی و پاسخ خام مدل (/v1/systemone)
-              </summary>
-              <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 8px;">
-                <div>
-                  <div style="font-size: 0.75rem; color: var(--text-muted); margin-bottom: 4px;">Payload Sent:</div>
-                  <div class="code-preview">${escapeHtml(JSON.stringify(dec.payload_sent, null, 2))}</div>
-                </div>
-                <div>
-                  <div style="font-size: 0.75rem; color: var(--text-muted); margin-bottom: 4px;">Model Response:</div>
-                  <div class="code-preview">${escapeHtml(JSON.stringify(dec.raw_response || dec.error, null, 2))}</div>
-                </div>
-              </div>
-            </details>
-          </div>
-        `;
-      }).join("");
-
+      // Step 4: Final Structured Context
       html += `
-        <div class="step-card open" id="step4Card">
-          <div class="step-header" onclick="toggleStep(document.getElementById('step4Card'))">
+        <div class="step-card open" id="step4Card" style="border-color: rgba(16, 185, 129, 0.6);">
+          <div class="step-header" onclick="toggleStep(document.getElementById('step4Card'))" style="background: rgba(6, 78, 59, 0.15);">
             <div class="step-title-group">
-              <span class="step-number">4</span>
-              <span class="step-title">مدل تصمیم‌گیرنده و هرس گفتگوها (/v1/systemone)</span>
+              <span class="step-number" style="background: var(--success);">4</span>
+              <span class="step-title" style="color: #34d399;">متن ساختاریافته نهایی ارسالی به مدل پاسخ‌گو</span>
             </div>
             <div class="step-badges">
-              <span class="badge badge-success">${s4.elapsed_ms}ms</span>
-              <span class="badge badge-success">${s4.kept_count} Kept</span>
-              <span class="badge badge-danger">${s4.pruned_count} Pruned</span>
-              <svg class="chevron" viewBox="0 0 20 20" fill="currentColor">
-                <path fill-rule="evenodd" d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z" clip-rule="evenodd"/>
-              </svg>
+              <span class="badge badge-success">${s4.char_count || 0} chars</span>
             </div>
           </div>
           <div class="step-content">
-            <p style="font-size: 0.85rem; color: var(--text-dim); margin-bottom: 14px;">
-              مدل ارزیاب با دقت بالا تفاوت اسامی (مثلاً استاد یا درس با نام مشابه) و میزان مفید بودن اطلاعات گفتگو را بررسی کرده و گفتگوهای نامرتبط را حذف می‌کند.
-            </p>
-            ${deciderList}
-          </div>
-        </div>
-      `;
-
-      // Step 5: Final Result (Kept Conversations)
-      let keptList = (s4.kept_threads || []).map(k => {
-        const t = k.thread;
-        const msgList = t.messages.map(m => `
-          <div class="chat-bubble ${m.is_semantic_hit ? 'is-hit' : ''}">
-            <div class="chat-bubble-meta">
-              <span class="chat-bubble-sender">${escapeHtml(m.sender)}</span>
-              <span>${m.date} | #${m.id}</span>
-            </div>
-            <div class="chat-bubble-text">${escapeHtml(m.text)}</div>
-          </div>
-        `).join("");
-
-        return `
-          <div class="thread-card" style="border-color: rgba(16, 185, 129, 0.4);">
-            <div class="thread-header">
-              <div>
-                <strong style="color: #34d399; font-size: 1rem;">✅ گفتگوی تأییدشده #${t.root_id}</strong>
-                <span class="badge badge-muted" style="margin-right: 8px;">${t.message_count} پیام</span>
-              </div>
-              <span class="badge badge-success">شباهت: ${t.best_similarity.toFixed(4)}</span>
-            </div>
-            <div class="thread-messages">
-              ${msgList}
-            </div>
-          </div>
-        `;
-      }).join("");
-
-      if (!keptList) {
-        keptList = `<p style="color: #f87171; text-align: center; padding: 20px;">هیچ گفتگویی پس از ارزیابی مدل تصمیم‌گیرنده تأیید نشد (تمام کاندیدها به دلیل عدم تطابق نام یا فاقد اطلاعات بودن هرس شدند).</p>`;
-      }
-
-      html += `
-        <div class="step-card open" id="step5Card" style="border-color: rgba(16, 185, 129, 0.6);">
-          <div class="step-header" onclick="toggleStep(document.getElementById('step5Card'))" style="background: rgba(6, 78, 59, 0.15);">
-            <div class="step-title-group">
-              <span class="step-number" style="background: var(--success);">5</span>
-              <span class="step-title" style="color: #34d399;">نتیجه نهایی: گفتگوهای مرتبط و تأییدشده</span>
-            </div>
-            <div class="step-badges">
-              <span class="badge badge-success">${s4.kept_count} گفتگو آماده استفاده</span>
-              <svg class="chevron" viewBox="0 0 20 20" fill="currentColor">
-                <path fill-rule="evenodd" d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z" clip-rule="evenodd"/>
-              </svg>
-            </div>
-          </div>
-          <div class="step-content">
-            ${keptList}
+            <div class="code-preview" style="white-space: pre-wrap;">${escapeHtml(data.context_text || "(خالی)")}</div>
           </div>
         </div>
       `;

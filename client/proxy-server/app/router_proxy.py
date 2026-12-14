@@ -43,6 +43,17 @@ async def embeddings(request: Request) -> Response:
     )
 
 
+@router.post("/systemone")
+@router.post("/v1/systemone")
+async def systemone(request: Request) -> Response:
+    """Route SystemOne choice/score decider requests to Mizan, Gemini, OpenRouter, or OpenJev."""
+    body: dict[str, Any] = await request.json()
+    return await handle_proxy_request(
+        endpoint="/v1/systemone",
+        body=body,
+    )
+
+
 @router.get("/models")
 @router.get("/v1/models")
 async def list_models() -> JSONResponse:

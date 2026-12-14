@@ -477,6 +477,8 @@ class TestTortoiseORMStats(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(logs[1].key_hint, "...ey-2")
 
         await key_pool.reset_cooldowns()
+        key_pool._states.clear()
+        key_pool._rr_counter = 0
         await Tortoise.close_connections()
 
     async def test_handle_proxy_request_rotates_dead_http_proxy(self):
@@ -549,6 +551,122 @@ class TestTortoiseORMStats(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(logs[1].proxy_hint, "http://10.10.0.2:8080")
 
         await key_pool.reset_cooldowns()
+        key_pool._states.clear()
+        key_pool._rr_counter = 0
+        await Tortoise.close_connections()
+
+
+class TestSystemOneProxyAdapter(unittest.IsolatedAsyncioTestCase):
+    """Test `/v1/systemone` routing to Mizan, Gemini, OpenRouter (including Jev), and OpenJev."""
+
+    def test_upstream_mode_detection(self):
+        from app.systemone_adapter import detect_systemone_upstream_mode
+
+        mizan_sec = SimpleNamespace(name="mizan-local", base_url="http://mizan-decider:8080", model="mizan-v3-3b")
+        gemini_sec = SimpleNamespace(
+            name="gemini-decider",
+            base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+            model="gemini-2.5-flash",
+        )
+        openrouter_jev = SimpleNamespace(
+            name="openrouter-jev",
+            base_url="https://openrouter.ai/api/v1",
+            model="jev/decider-v1",
+        )
+        openjev_sec = SimpleNamespace(
+            name="openjev-web",
+            base_url="https://jev-ai.net/api/openjev/decide",
+            model="jev",
+        )
+        self.assertEqual(detect_systemone_upstream_mode(mizan_sec), "native_systemone")
+        self.assertEqual(detect_systemone_upstream_mode(gemini_sec), "chat_completions")
+        self.assertEqual(detect_systemone_upstream_mode(openrouter_jev), "chat_completions")
+        self.assertEqual(detect_systemone_upstream_mode(openjev_sec), "openjev")
+
+    async def test_handle_systemone_routes_to_gemini_or_openrouter_chat(self):
+        import json
+        from unittest.mock import patch
+        import httpx
+        from tortoise import Tortoise
+        from app.models import ProviderSection, ProxyLog
+        from app.proxy_service import handle_proxy_request, key_pool
+
+        await Tortoise.init(
+            db_url="sqlite://:memory:",
+            modules={"models": ["app.models"]},
+        )
+        await Tortoise.generate_schemas()
+        await key_pool.reset_cooldowns()
+
+        sec = await ProviderSection.create(
+            name="openrouter-jev-decider",
+            base_url="https://openrouter.ai/api/v1",
+            api_key="or-key-1",
+            model="openrouter/jev-decider",
+            is_active=True,
+        )
+
+        captured = {}
+
+        class _FakeChatClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
+
+            async def post(self, url, json=None, headers=None):
+                captured["url"] = url
+                captured["body"] = json
+                return httpx.Response(
+                    200,
+                    json={
+                        "id": "or-123",
+                        "choices": [
+                            {
+                                "message": {
+                                    "content": '{"answers": {"relevance_decision": {"choice": "no", "confidence": 0.94, "reason": "استاد دیگری است"}}}'
+                                }
+                            }
+                        ],
+                        "usage": {"prompt_tokens": 110, "completion_tokens": 22},
+                    },
+                )
+
+        sysone_req = {
+            "model": "openrouter/jev-decider",
+            "state": {"user_query": "فیروزی", "conversation": "کریمی"},
+            "questions": {
+                "relevance_decision": {
+                    "type": "choice",
+                    "instructions": "آیا مرتبط است؟",
+                    "criteria": {"yes": "بله", "no": "خیر"},
+                }
+            },
+        }
+
+        with patch("app.proxy_service.httpx.AsyncClient", _FakeChatClient):
+            resp = await handle_proxy_request("/v1/systemone", sysone_req)
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(captured["url"], "https://openrouter.ai/api/v1/chat/completions")
+            self.assertEqual(captured["body"]["model"], "openrouter/jev-decider")
+
+            data = json.loads(resp.body.decode("utf-8"))
+            ans = data["answers"]["relevance_decision"]
+            self.assertEqual(ans["choice"], "no")
+            self.assertAlmostEqual(ans["probabilities"]["no"], 0.94, places=3)
+
+        logs = await ProxyLog.filter(section_id=sec.id)
+        self.assertEqual(len(logs), 1)
+        self.assertEqual(logs[0].endpoint, "/v1/systemone")
+        self.assertEqual(logs[0].tokens_prompt, 110)
+
+        await key_pool.reset_cooldowns()
+        key_pool._states.clear()
+        key_pool._rr_counter = 0
         await Tortoise.close_connections()
 
 

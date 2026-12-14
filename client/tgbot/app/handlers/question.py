@@ -1,8 +1,12 @@
 """
 Question flow handler — receives the user's question, persists it in the
-active Conversation, and enqueues the QA pipeline task.
+active Conversation, handles interactive disambiguation callbacks, and enqueues QA tasks.
 """
 
+from __future__ import annotations
+
+import html
+import json
 import logging
 import uuid
 
@@ -10,15 +14,16 @@ from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
+from redis.asyncio import Redis
 
-from app.core.broker import broker
-from app.keyboards.main import cancel, main_menu
-from app.models.user import TgBotUser
+from app.core.config import settings
+from app.keyboards.main import cancel, clarification_keyboard, main_menu
 from app.models.conversation import MessageRole
+from app.models.user import TgBotUser
 from app.repositories.conversation_repo import ConversationRepository
 from app.repositories.query_log_repo import QueryLogRepository
 from app.states.question import QuestionFlow
-from app.tasks.qa_tasks import process_question
+from app.tasks.qa_tasks import CLARIFY_KEY_PREFIX, CLARIFY_TTL_SECONDS, process_question
 
 logger = logging.getLogger(__name__)
 router = Router(name="question")
@@ -51,25 +56,20 @@ async def receive_question(message: Message, state: FSMContext, db_user: TgBotUs
     await state.clear()
 
     task_id = str(uuid.uuid4())
-
-    # Ensure the user has an active conversation.
     conv_id = await _ensure_active_conversation(db_user)
 
-    # Persist user message in the conversation.
     await ConversationRepository.add_message(
         conv_id,
         role=MessageRole.USER,
         content=question,
     )
 
-    # Persist to query log before enqueuing so the record always exists.
     await QueryLogRepository.create(
         user=db_user,
         question=question,
         task_id=task_id,
     )
 
-    # Kick off async task — returns immediately.
     await process_question.kiq(
         chat_id=message.chat.id,
         question=question,
@@ -78,10 +78,102 @@ async def receive_question(message: Message, state: FSMContext, db_user: TgBotUs
     )
 
     await message.answer(
-        "🔍 متوجه شدم! در حال جستجو در آرشیو هستم — به‌زودی جواب می‌دم…",
+        "🔍 متوجه شدم! در حال تحلیل سؤال و جستجو در آرشیو هستم — به‌زودی جواب می‌دم…",
         reply_markup=main_menu(),
     )
     logger.info("Enqueued task_id=%s for user_id=%s conv=%s", task_id, db_user.id, conv_id)
+
+
+@router.callback_query(F.data.startswith("cl:"))
+async def resolve_clarification_callback(callback: CallbackQuery) -> None:
+    """Handle user taps on interactive homonym disambiguation inline buttons."""
+    parts = (callback.data or "").split(":", 2)
+    if len(parts) != 3:
+        await callback.answer("داده نامعتبر.", show_alert=True)
+        return
+    _, token, choice = parts
+    redis_key = f"{CLARIFY_KEY_PREFIX}{token}"
+
+    redis = Redis.from_url(settings.redis_url, decode_responses=True)
+    try:
+        raw = await redis.get(redis_key)
+        if not raw:
+            await callback.answer("⏱ زمان انتخاب منقضی شده است؛ لطفاً سؤالتان را دوباره بپرسید.", show_alert=True)
+            if callback.message:
+                await callback.message.edit_reply_markup(reply_markup=None)
+            return
+
+        payload = json.loads(raw)
+        groups: list[dict] = payload.get("ambiguous_groups") or []
+        choices: list[list[int]] = payload.get("choices") or []
+
+        if choice == "cancel":
+            await redis.delete(redis_key)
+            await QueryLogRepository.mark_done(payload["task_id"])
+            await callback.answer("لغو شد.")
+            if callback.message:
+                await callback.message.edit_text("❌ جستجو لغو شد.")
+            return
+
+        if not groups:
+            await redis.delete(redis_key)
+            await callback.answer("این انتخاب قبلاً ثبت شده است.")
+            return
+
+        current_group = groups.pop(0)
+        candidates = current_group.get("candidates") or []
+
+        if choice == "all":
+            picked_ids = [int(c["entity_id"]) for c in candidates if c.get("entity_id") is not None]
+            picked_label = "همه موارد (" + "، ".join(str(c.get("canonical_name")) for c in candidates[:3]) + ")"
+        else:
+            try:
+                idx = int(choice)
+                picked = candidates[idx]
+            except (ValueError, IndexError):
+                await callback.answer("گزینه نامعتبر است.", show_alert=True)
+                return
+            picked_ids = [int(picked["entity_id"])]
+            picked_label = str(picked.get("canonical_name") or "گزینه انتخابی")
+
+        choices.append(picked_ids)
+        payload["ambiguous_groups"] = groups
+        payload["choices"] = choices
+
+        if groups:
+            # Another ambiguous mention remains in the same query -> ask the next one
+            await redis.set(redis_key, json.dumps(payload, ensure_ascii=False), ex=CLARIFY_TTL_SECONDS)
+            next_group = groups[0]
+            next_mention = next_group.get("mention") or "این نام"
+            await callback.answer(f"انتخاب ثبت شد: {picked_label}")
+            if callback.message:
+                await callback.message.edit_text(
+                    f"✅ <b>{html.escape(picked_label)}</b> انتخاب شد.\n\n"
+                    f"🤔 برای عبارت «<b>{html.escape(str(next_mention))}</b>» هم چند مورد مشابه وجود دارد؛ منظورتون کدومه؟",
+                    parse_mode="HTML",
+                    reply_markup=clarification_keyboard(token, next_group),
+                )
+            return
+
+        await redis.delete(redis_key)
+    finally:
+        await redis.aclose()
+
+    await callback.answer(f"انتخاب شد: {picked_label}")
+    if callback.message:
+        await callback.message.edit_text(
+            f"✅ انتخاب شما: <b>{html.escape(picked_label)}</b>\n🔍 در حال بررسی آرشیو…",
+            parse_mode="HTML",
+        )
+
+    await process_question.kiq(
+        chat_id=int(payload["chat_id"]),
+        question=str(payload["question"]),
+        task_id=str(payload["task_id"]),
+        conversation_id=str(payload["conversation_id"]),
+        override_plan_json=json.dumps(payload["plan"], ensure_ascii=False),
+        clarification_choices=choices,
+    )
 
 
 @router.callback_query(F.data == "cancel")

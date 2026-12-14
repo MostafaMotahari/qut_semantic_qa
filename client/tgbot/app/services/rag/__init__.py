@@ -1,0 +1,103 @@
+"""
+Shared Hybrid Neuro-Symbolic Query Planner & Claim-Graph RAG package.
+
+Can be imported by both `client/tgbot` (`app.services.rag`) and `client/backend`
+(`rag` via sys.path) without pulling Telegram-bot-specific config or `BOT_TOKEN`.
+"""
+
+from .catalog_linker import (
+    CatalogEntityItem,
+    CatalogIndex,
+    CatalogTopicItem,
+    CandidateEntityMatch,
+    CandidateTopicMatch,
+    GroundingResult,
+    ground_query_candidates,
+)
+from .claim_executor import (
+    DiscoveredCandidateSummary,
+    ExecutedClaim,
+    ExecutionResult,
+    SourceMessageQuote,
+    SubQueryExecutionResult,
+    execute_query_plan,
+)
+from .context_builder import format_claim_context
+from .embed_client import DIBA_QUERY_PREFIX, EmbedClient
+from .engine import extract_resolved_entities, run_claim_rag, serialize_execution
+from .persian_norm import (
+    fuzzy_ratio,
+    normalize_digits_and_numbers,
+    normalize_lookup_key,
+    normalize_persian_text,
+    normalize_topic_slug,
+    significant_tokens,
+    strip_academic_prefixes,
+)
+from .planner_schemas import (
+    AmbiguousGroup,
+    AmbiguityMode,
+    PipelineConfig,
+    PlannerMode,
+    PlannerSource,
+    QueryMode,
+    QueryPlan,
+    RecencyMode,
+    ResolvedEntityRef,
+    SentimentConstraint,
+    SubQuerySpec,
+    TopicIntent,
+)
+from .query_planner import (
+    ComplexityAssessment,
+    analyze_complexity_signals,
+    apply_clarification_selection,
+    build_query_plan,
+    validate_and_normalize_plan,
+)
+
+__all__ = [
+    "AmbiguityMode",
+    "AmbiguousGroup",
+    "CandidateEntityMatch",
+    "CandidateTopicMatch",
+    "CatalogEntityItem",
+    "CatalogIndex",
+    "CatalogTopicItem",
+    "ComplexityAssessment",
+    "DIBA_QUERY_PREFIX",
+    "DiscoveredCandidateSummary",
+    "EmbedClient",
+    "ExecutedClaim",
+    "ExecutionResult",
+    "GroundingResult",
+    "PipelineConfig",
+    "PlannerMode",
+    "PlannerSource",
+    "QueryMode",
+    "QueryPlan",
+    "RecencyMode",
+    "ResolvedEntityRef",
+    "SentimentConstraint",
+    "SourceMessageQuote",
+    "SubQueryExecutionResult",
+    "SubQuerySpec",
+    "TopicIntent",
+    "analyze_complexity_signals",
+    "apply_clarification_selection",
+    "build_query_plan",
+    "execute_query_plan",
+    "extract_resolved_entities",
+    "format_claim_context",
+    "fuzzy_ratio",
+    "ground_query_candidates",
+    "normalize_digits_and_numbers",
+    "normalize_lookup_key",
+    "normalize_persian_text",
+    "normalize_topic_slug",
+    "run_claim_rag",
+    "serialize_execution",
+    "significant_tokens",
+    "strip_academic_prefixes",
+    "validate_and_normalize_plan",
+]

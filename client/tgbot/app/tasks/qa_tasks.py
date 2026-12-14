@@ -5,6 +5,8 @@ The worker process imports this module so all tasks are discovered.
 The bot process imports it only to call `.kiq()` on tasks.
 """
 
+from __future__ import annotations
+
 import html
 import json
 import logging
@@ -14,18 +16,23 @@ import uuid
 
 from aiogram import Bot
 from aiogram.types import Message as TgMessage
+from redis.asyncio import Redis
 from taskiq import TaskiqEvents, TaskiqState
 from tortoise import Tortoise
 
 from app.core.broker import broker
 from app.core.config import settings
-from app.core.database import init_db, close_db
+from app.core.database import close_db, init_db
+from app.keyboards.main import clarification_keyboard
 from app.models.conversation import MessageRole
 from app.repositories.conversation_repo import ConversationRepository
 from app.repositories.query_log_repo import QueryLogRepository
 from app.services.qa_pipeline import run_qa_pipeline
 
 logger = logging.getLogger(__name__)
+
+CLARIFY_KEY_PREFIX = "qa_clarify:"
+CLARIFY_TTL_SECONDS = 900
 
 
 def _split_text(text: str, max_chars: int = 3800) -> list[str]:
@@ -65,7 +72,7 @@ def _markdown_to_telegram_html(text: str) -> str:
     out_lines: list[str] = []
     quote_buf: list[str] = []
 
-    def _flush_quote():
+    def _flush_quote() -> None:
         nonlocal quote_buf
         if quote_buf:
             content = "\n".join(quote_buf)
@@ -93,22 +100,65 @@ def _markdown_to_telegram_html(text: str) -> str:
 
 
 async def _send_safe(bot: Bot, chat_id: int, text: str) -> TgMessage:
-    """Send message with Telegram HTML rich formatting (native blockquotes), falling back to Markdown or plain text."""
-    # 1. Attempt Telegram rich HTML (renders native blockquotes and bold tags)
+    """Send message with Telegram HTML rich formatting, falling back to Markdown or plain text."""
     try:
         html_text = _markdown_to_telegram_html(text)
         return await bot.send_message(chat_id, html_text, parse_mode="HTML")
     except Exception:
         pass
-
-    # 2. Attempt standard Markdown
     try:
         return await bot.send_message(chat_id, text, parse_mode="Markdown")
     except Exception:
         pass
-
-    # 3. Plain text fallback
     return await bot.send_message(chat_id, text, parse_mode=None)
+
+
+async def _load_recent_history(conv_id: uuid.UUID, max_turns: int = 6) -> list[dict[str, Any]]:
+    """
+    Extract recent visible user/assistant turns plus resolved entity IDs from system
+    retrieval logs so the Query Planner can resolve follow-up references.
+    """
+    msgs = await ConversationRepository.get_full_history(conv_id)
+    turns: list[dict[str, Any]] = []
+    latest_entities: list[dict[str, Any]] = []
+
+    for m in msgs:
+        if m.role == MessageRole.SYSTEM and isinstance(m.meta, dict):
+            ents = m.meta.get("resolved_entities")
+            if isinstance(ents, list) and ents:
+                latest_entities = ents
+        elif m.is_visible and m.role in (MessageRole.USER, MessageRole.ASSISTANT):
+            turns.append(
+                {
+                    "role": m.role,
+                    "text": (m.content or "")[:350],
+                    "resolved_entities": latest_entities if m.role == MessageRole.ASSISTANT else [],
+                }
+            )
+            if m.role == MessageRole.ASSISTANT:
+                latest_entities = []
+
+    # Exclude the just-saved current user message at the end if identical to latest turn
+    if turns and turns[-1]["role"] == MessageRole.USER:
+        turns = turns[:-1]
+
+    if not turns and latest_entities:
+        return [{"role": "system", "text": "", "resolved_entities": latest_entities}]
+    return turns[-max_turns:]
+
+
+async def _store_pending_clarification(payload: dict[str, Any]) -> str:
+    token = uuid.uuid4().hex[:10]
+    redis = Redis.from_url(settings.redis_url, decode_responses=True)
+    try:
+        await redis.set(
+            f"{CLARIFY_KEY_PREFIX}{token}",
+            json.dumps(payload, ensure_ascii=False),
+            ex=CLARIFY_TTL_SECONDS,
+        )
+    finally:
+        await redis.aclose()
+    return token
 
 
 # ── Broker lifecycle hooks ────────────────────────────────────────────────────
@@ -140,161 +190,145 @@ async def process_question(
     question: str,
     task_id: str,
     conversation_id: str,
+    override_plan_json: str | None = None,
+    selected_entity_ids: list[int] | None = None,
+    clarification_choices: list[list[int]] | None = None,
 ) -> dict[str, Any]:
     """
-    Main QA pipeline task.
-    Runs in a worker: embeds the query, searches the vector DB,
-    reconstructs threads, prunes with the decider model, generates
-    an answer via IbnSina chat model, and delivers the response to the user.
+    Main Claim-Graph QA pipeline task.
+    Runs Catalog Grounding -> Query Planner -> Claim-Graph Execution -> Answer Generation,
+    with interactive Telegram button disambiguation when `mode == "clarification_needed"`.
     """
-    # Ensure Bot is available (self-healing fallback)
     bot: Bot | None = broker.state.get("bot")
     if bot is None:
         bot = Bot(token=settings.bot_token)
         broker.state["bot"] = bot
 
-    # Ensure DB is initialized (self-healing fallback)
     if not Tortoise._inited:
         await init_db()
 
     conv_id = uuid.UUID(conversation_id)
 
     try:
-        # Run the full retrieval + pruning pipeline.
-        result = await run_qa_pipeline(query=question)
+        history = await _load_recent_history(conv_id)
+        override_plan = json.loads(override_plan_json) if override_plan_json else None
 
-        if not result["success"]:
+        result = await run_qa_pipeline(
+            query=question,
+            conversation_history=history,
+            override_plan=override_plan,
+            selected_entity_ids=selected_entity_ids,
+            clarification_choices=clarification_choices,
+        )
+
+        if not result.get("success"):
             error_msg = result.get("error", "خطای ناشناخته")
-            logger.error("Pipeline failed at step %s: %s", result.get("error_step"), error_msg)
+            logger.error("Pipeline failed: %s", error_msg)
             await QueryLogRepository.mark_error(task_id)
             await bot.send_message(chat_id, f"⚠️ خطا در پردازش سؤال: {error_msg}")
-            raise RuntimeError(f"Pipeline error at step {result.get('error_step')}: {error_msg}")
+            raise RuntimeError(f"Pipeline error: {error_msg}")
 
-        kept_count = result["final_kept_count"]
-        pruned_count = result.get("final_pruned_count", 0)
-        total_elapsed = result["total_elapsed_ms"]
-        answer = result.get("answer", "")
-        generation_error = result.get("generation_error")
-
-        if generation_error:
-            logger.warning(
-                "Pipeline completed with generation error for task_id=%s: %s",
-                task_id, generation_error,
-            )
-        else:
-            logger.info(
-                "Pipeline done for task_id=%s: kept=%d pruned=%d elapsed=%.0fms",
-                task_id, kept_count, pruned_count, total_elapsed,
-            )
-
-        # Kept threads from decider pruning
-        kept_threads = result["step4_decider"].get("kept_threads", [])
-
-        if kept_threads:
-            # 1. Store kept conversation threads as retrieval context
-            context_parts: list[str] = []
-            for entry in kept_threads:
-                thread = entry["thread"]
-                decision = entry["decision"]
-                header = (
-                    f"[ریشه #{thread['root_id']} | "
-                    f"{thread['message_count']} پیام | "
-                    f"شباهت: {thread['best_similarity']} | "
-                    f"اطمینان: {decision.get('confidence', 0):.0%}]"
-                )
-                context_parts.append(f"{header}\n{thread['combined_text']}")
-
-            context_text = "\n\n---\n\n".join(context_parts)
-
-            await ConversationRepository.add_system_message(
-                conv_id,
-                content=context_text,
-                meta={
-                    "type": "retrieval_context",
+        # Interactive Ambiguity Pause
+        if result.get("needs_clarification") and result.get("ambiguous_groups"):
+            groups = result["ambiguous_groups"]
+            first_group = groups[0]
+            token = await _store_pending_clarification(
+                {
+                    "chat_id": chat_id,
+                    "question": question,
                     "task_id": task_id,
-                    "kept_count": kept_count,
-                    "pruned_count": pruned_count,
-                    "total_elapsed_ms": total_elapsed,
-                    "step1_elapsed_ms": result["step1_embedding"]["elapsed_ms"],
-                    "step2_elapsed_ms": result["step2_search"]["elapsed_ms"],
-                    "step3_elapsed_ms": result["step3_threads"]["elapsed_ms"],
-                    "step4_elapsed_ms": result["step4_decider"]["elapsed_ms"],
-                    "step5_elapsed_ms": result.get("step5_generation", {}).get("elapsed_ms", 0),
-                },
+                    "conversation_id": conversation_id,
+                    "plan": result["plan"],
+                    "ambiguous_groups": groups,
+                    "choices": [],
+                }
             )
-
-            # 2. Final message for user: pure AI answer (pruning results excluded)
-            final_text = answer.strip() if answer else "متأسفانه پاسخی برای این سؤال یافت نشد."
-
-            # Store assistant message in conversation
-            await ConversationRepository.add_message(
-                conv_id,
-                role=MessageRole.ASSISTANT,
-                content=final_text,
+            mention = first_group.get("mention") or "این نام"
+            prompt_msg = (
+                f"🤔 برای عبارت «<b>{html.escape(str(mention))}</b>» چند مورد مشابه در آرشیو پیدا شد.\n"
+                f"دقیقاً منظورتون کدومه؟"
             )
-
-            # Deliver response (split across messages if exceeding Telegram single-message limits)
-            chunks = _split_text(final_text, max_chars=3800)
-            sent = None
-            for chunk in chunks:
-                sent = await _send_safe(bot, chat_id, chunk)
-
-            if sent:
-                await QueryLogRepository.mark_done(task_id, sent.message_id)
-
-        else:
-            # No relevant threads found
-            no_result_text = result.get("answer") or "متأسفانه گفتگوی مرتبطی درباره این پرسش در آرشیو پیدا نشد."
-            await ConversationRepository.add_system_message(
-                conv_id,
-                content=no_result_text,
-                meta={
-                    "type": "retrieval_context",
-                    "task_id": task_id,
-                    "kept_count": 0,
-                    "pruned_count": pruned_count,
-                    "total_elapsed_ms": total_elapsed,
-                },
-            )
-
-            await ConversationRepository.add_message(
-                conv_id,
-                role=MessageRole.ASSISTANT,
-                content=no_result_text,
-            )
-
-            sent = await _send_safe(
-                bot,
+            await bot.send_message(
                 chat_id,
-                f"{no_result_text}\n\n"
-                f"می‌توانید سؤالتان را با کلمات یا نام‌های دیگری مطرح کنید.",
+                prompt_msg,
+                parse_mode="HTML",
+                reply_markup=clarification_keyboard(token, first_group),
             )
+            logger.info("Awaiting interactive clarification task_id=%s token=%s", task_id, token)
+            return {
+                "status": "clarification_needed",
+                "task_id": task_id,
+                "token": token,
+                "plan": result["plan"],
+            }
+
+        total_elapsed = result["total_elapsed_ms"]
+        claims_kept = result.get("total_claims_kept", 0)
+        fallback_count = result.get("fallback_count", 0)
+        answer = (result.get("answer") or "").strip()
+        generation_error = result.get("generation_error")
+        plan = result.get("plan", {})
+        context_text = result.get("context_text", "")
+
+        await ConversationRepository.add_system_message(
+            conv_id,
+            content=context_text or answer,
+            meta={
+                "type": "retrieval_context",
+                "task_id": task_id,
+                "plan": plan,
+                "planner_diagnostics": result.get("step2_plan", {}).get("diagnostics", {}),
+                "resolved_entities": result.get("resolved_entities", []),
+                "total_claims_kept": claims_kept,
+                "fallback_count": fallback_count,
+                "total_elapsed_ms": total_elapsed,
+                "step1_elapsed_ms": result.get("step1_grounding", {}).get("elapsed_ms", 0),
+                "step2_elapsed_ms": result.get("step2_plan", {}).get("elapsed_ms", 0),
+                "step3_elapsed_ms": result.get("step3_execution", {}).get("elapsed_ms", 0),
+                "step5_elapsed_ms": result.get("step5_generation", {}).get("elapsed_ms", 0),
+            },
+        )
+
+        if result.get("is_out_of_scope") or claims_kept > 0 or fallback_count > 0:
+            final_text = answer or "متأسفانه پاسخی برای این سؤال یافت نشد."
+        else:
+            final_text = (
+                f"{answer}\n\n"
+                f"می‌توانید سؤالتان را با جزئیات یا نام دقیق‌تری مطرح کنید."
+            )
+
+        await ConversationRepository.add_message(
+            conv_id,
+            role=MessageRole.ASSISTANT,
+            content=final_text,
+        )
+
+        chunks = _split_text(final_text, max_chars=3800)
+        sent = None
+        for chunk in chunks:
+            sent = await _send_safe(bot, chat_id, chunk)
+
+        if sent:
             await QueryLogRepository.mark_done(task_id, sent.message_id)
 
-        step1 = result.get("step1_embedding", {})
-        step2 = result.get("step2_search", {})
-        step3 = result.get("step3_threads", {})
-        step4 = result.get("step4_decider", {})
-        step5 = result.get("step5_generation", {})
+        logger.info(
+            "Pipeline done task_id=%s mode=%s source=%s claims=%d elapsed=%.0fms",
+            task_id,
+            plan.get("mode"),
+            plan.get("planner_source"),
+            claims_kept,
+            total_elapsed,
+        )
 
         return {
             "status": "completed",
             "task_id": task_id,
             "query": question,
-            "kept_count": kept_count,
-            "pruned_count": pruned_count,
+            "mode": plan.get("mode"),
+            "planner_source": plan.get("planner_source"),
+            "total_claims_kept": claims_kept,
             "total_elapsed_ms": total_elapsed,
-            "error": generation_error,
-            "errors": [generation_error] if generation_error else [],
             "generation_error": generation_error,
-            "step_times_ms": {
-                "step1_embedding": step1.get("elapsed_ms", 0),
-                "step2_search": step2.get("elapsed_ms", 0),
-                "step3_threads": step3.get("elapsed_ms", 0),
-                "step4_decider": step4.get("elapsed_ms", 0),
-                "step5_generation": step5.get("elapsed_ms", 0),
-            },
-            "step5_generation": step5,
         }
 
     except Exception as exc:

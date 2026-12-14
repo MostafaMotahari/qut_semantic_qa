@@ -1,0 +1,28 @@
+services:
+
+  # ── Claim Embedding Backfill ───────────────────────────────────────────────
+  # Connects over the external `infra` network created by client/backend/docker-compose.yaml:
+  #   - postgres:5432   (datasets DB)
+  #   - diba-embed:8080 (CPU llama.cpp embedding server, 1024-dim, --pooling last)
+
+  claim-embedder:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: claim-embedder
+    restart: "no"
+    environment:
+      DATABASE_URL: "${DATABASE_URL:-postgresql://postgres:postgres@postgres:5432/datasets}"
+      DIBA_EMBED_URL: "${DIBA_EMBED_URL:-http://diba-embed:8080/v1/embeddings}"
+      EMBED_BATCH_SIZE: "${EMBED_BATCH_SIZE:-16}"
+      DB_BATCH_SIZE: "${DB_BATCH_SIZE:-256}"
+      EMBED_CONCURRENCY: "${EMBED_CONCURRENCY:-2}"
+      EMBED_TIMEOUT_SEC: "${EMBED_TIMEOUT_SEC:-120}"
+      MAX_CLAIM_CHARS: "${MAX_CLAIM_CHARS:-3000}"
+    networks:
+      - infra
+
+networks:
+  infra:
+    external: true
+    name: infra

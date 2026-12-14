@@ -19,6 +19,11 @@ from app.key_pool import (
     estimate_request_tokens,
 )
 from app.models import ProviderSection, ProxyLog
+from app.systemone_adapter import (
+    UpstreamDeciderMode,
+    normalize_upstream_systemone_response,
+    prepare_upstream_systemone_request,
+)
 
 logger = logging.getLogger("llm_proxy.service")
 
@@ -299,7 +304,7 @@ async def handle_proxy_request(
     """Core proxy dispatch with multi-key TPM pacing, sticky/balanced HTTP proxies, and Tortoise logging."""
     request_id = uuid.uuid4()
     requested_model: str | None = body.get("model")
-    is_stream: bool = bool(body.get("stream", False))
+    is_stream: bool = bool(body.get("stream", False)) and endpoint != "/v1/systemone"
     estimated_tokens = estimate_request_tokens(body)
 
     sections = await resolve_candidate_sections(requested_model)
@@ -371,11 +376,15 @@ async def handle_proxy_request(
 
     for attempt, slot in enumerate(candidates):
         section = slot.section
-        target_url = build_upstream_url(section.base_url, endpoint)
         resolved_model = section.model
+        sysone_mode: UpstreamDeciderMode | None = None
 
-        forward_body = copy.deepcopy(body)
-        forward_body["model"] = resolved_model
+        if endpoint == "/v1/systemone":
+            sysone_mode, target_url, forward_body = prepare_upstream_systemone_request(section, body)
+        else:
+            target_url = build_upstream_url(section.base_url, endpoint)
+            forward_body = copy.deepcopy(body)
+            forward_body["model"] = resolved_model
 
         headers = {
             "Content-Type": "application/json",
@@ -524,6 +533,14 @@ async def handle_proxy_request(
                 else:
                     async with client:
                         resp = await client.post(target_url, json=forward_body, headers=headers)
+                        if (
+                            resp.status_code == 400
+                            and sysone_mode == "chat_completions"
+                            and "response_format" in forward_body
+                        ):
+                            retry_body = dict(forward_body)
+                            retry_body.pop("response_format", None)
+                            resp = await client.post(target_url, json=retry_body, headers=headers)
                         latency = int((time.monotonic() - start_time) * 1000)
 
                         if resp.status_code < 400:
@@ -532,7 +549,36 @@ async def handle_proxy_request(
                             except Exception:
                                 resp_json = None
 
-                            prompt_tokens, comp_tokens = extract_usage_tokens(resp_json)
+                            out_bytes = resp.content
+                            if endpoint == "/v1/systemone" and sysone_mode is not None:
+                                try:
+                                    resp_json, prompt_tokens, comp_tokens = normalize_upstream_systemone_response(
+                                        sysone_mode, body, resp_json
+                                    )
+                                    out_bytes = json.dumps(resp_json, ensure_ascii=False).encode("utf-8")
+                                except Exception as parse_exc:
+                                    last_status_code = 502
+                                    last_error_detail = f"Invalid decider JSON from '{section.name}': {parse_exc}"
+                                    last_error_body = {"raw": resp.text[:1000]}
+                                    await save_proxy_log(
+                                        request_id=request_id,
+                                        section=section,
+                                        key_hint=slot.key_hint,
+                                        proxy_hint=proxy_hint,
+                                        endpoint=endpoint,
+                                        request_model=requested_model,
+                                        resolved_model=resolved_model,
+                                        request_body=body,
+                                        response_body=last_error_body,
+                                        status_code=502,
+                                        is_success=False,
+                                        error_message=last_error_detail,
+                                        latency_ms=latency,
+                                    )
+                                    break
+                            else:
+                                prompt_tokens, comp_tokens = extract_usage_tokens(resp_json)
+
                             await key_pool.record_success(
                                 slot,
                                 reserved_tokens=reserved_tokens,
@@ -560,7 +606,7 @@ async def handle_proxy_request(
                             )
 
                             return Response(
-                                content=resp.content,
+                                content=out_bytes,
                                 status_code=resp.status_code,
                                 media_type="application/json",
                                 headers={

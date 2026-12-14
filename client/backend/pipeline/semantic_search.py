@@ -1,36 +1,34 @@
 #!/usr/bin/env python3
 """
-Interactive Semantic Search & Pruning Pipeline in PostgreSQL.
-1. Calls embedding endpoint (/v1/embeddings or /v1/embedding)
-2. Searches PostgreSQL via pgvector HNSW cosine distance
-3. Reconstructs conversation threads by reply_root_id
-4. Prunes conversations using /v1/systemone decider model (with strict name verification)
+Interactive Claim-Graph & Query Planner CLI for PostgreSQL.
+1. Grounds query against `ConversationEntity` & `ConversationTopic` catalogs
+2. Runs Adaptive Query Planner (Fast Path vs Gemini 2.5 Flash)
+3. Executes Sub-Queries / 2-Hop Graph Discovery & Hydrates Verbatim Quotes
+4. Optionally handles interactive disambiguation directly in the terminal
 
 Usage:
     python client/backend/pipeline/semantic_search.py
 """
 
+from __future__ import annotations
+
 import argparse
 import asyncio
 import os
-import sys
 from pathlib import Path
-from typing import List
+import sys
 
-# Ensure client/backend is on the Python path
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from database import TORTOISE_ORM
-from tortoise import Tortoise
+from database import TORTOISE_ORM  # noqa: E402
+from tortoise import Tortoise  # noqa: E402
 
-# Optional rich library for enhanced terminal tables
 try:
     from rich.console import Console
     from rich.panel import Panel
     from rich.table import Table
-    from rich.text import Text
 
     HAS_RICH = True
     console = Console()
@@ -38,48 +36,16 @@ except ImportError:
     HAS_RICH = False
     console = None
 
-from pipeline.workflow import (
-    DEFAULT_BASE_URL,
+from pipeline.workflow import (  # noqa: E402
+    DEFAULT_DIBA_EMBED_URL,
+    DEFAULT_PLANNER_MODEL,
+    DEFAULT_PLANNER_URL,
     run_complete_workflow,
 )
 
-# ==============================================================================
-# Configuration: Edit your Colab / Cloudflare URL & API Key here
-# (You can also pass --url / --api-key or set COLAB_URL / API_KEY env vars)
-# ==============================================================================
-COLAB_URL = DEFAULT_BASE_URL
-API_KEY = os.getenv("API_KEY", "")
-# ==============================================================================
 
-
-def resolve_endpoint_url(cli_url: str = None) -> str:
-    """Determine the active Colab URL from CLI, environment, or prompt."""
-    if cli_url:
-        return cli_url.strip()
-
-    url = os.getenv("COLAB_URL", COLAB_URL).strip()
-
-    if "your-random-subdomain" in url:
-        msg = (
-            "[bold yellow]Notice:[/bold yellow] COLAB_URL is set to the default placeholder.\n"
-            "Please paste your active Google Colab / Cloudflare URL below\n"
-            "(or edit [cyan]COLAB_URL[/cyan] in this script directly)."
-        )
-        if HAS_RICH and console:
-            console.print(Panel(msg, title="Colab Endpoint Setup", border_style="yellow"))
-        else:
-            print("\n--- Colab Endpoint Setup ---")
-            print("COLAB_URL is currently set to placeholder.")
-
-        entered = input("\nEnter Colab URL: ").strip()
-        if entered:
-            url = entered
-
-    return url
-
-
-def print_step_results(result: dict):
-    """Print full workflow results in readable terminal format."""
+def print_step_results(result: dict) -> None:
+    """Display step-by-step Claim-Graph & Query Planner output cleanly."""
     if not result.get("success"):
         err = result.get("error", "Unknown error")
         if HAS_RICH and console:
@@ -88,220 +54,179 @@ def print_step_results(result: dict):
             print(f"Pipeline Error: {err}")
         return
 
-    s1 = result["step1_embedding"]
-    s2 = result["step2_search"]
-    s3 = result["step3_threads"]
-    s4 = result["step4_decider"]
+    s1 = result["step1_grounding"]
+    s2 = result["step2_plan"]
+    s3 = result["step3_execution"]
+    plan = s2["plan"]
+    diag = s2.get("diagnostics", {})
 
     if HAS_RICH and console:
-        # Step 1
         console.print(
             Panel(
-                f"[bold]Endpoint:[/bold] [cyan]{s1['endpoint_used']}[/cyan]\n"
-                f"[bold]Dimension:[/bold] {s1['dimension']} floats | [bold]Latency:[/bold] {s1['elapsed_ms']}ms\n"
-                f"[dim]Preview: {s1.get('preview')}[/dim]",
-                title="[bold green]Step 1: Query Embedding[/bold green]",
+                f"Entities in catalog: [cyan]{s1['catalog_entities']}[/cyan] | "
+                f"Topics: [cyan]{s1['catalog_topics']}[/cyan] | "
+                f"Elapsed: [green]{s1['elapsed_ms']}ms[/green]\n"
+                + "\n".join(
+                    f"• {e['canonical_name']} ({e['entity_type']}) — score={e['combined_score']}"
+                    for e in s1.get("candidate_entities", [])[:6]
+                ),
+                title="[bold green]Step 1: Catalog Grounding[/bold green]",
                 border_style="green",
             )
         )
 
-        # Step 2: Hits table
-        table = Table(
-            title=f"Step 2: Semantic DB Hits ({s2['count']} results in {s2['elapsed_ms']}ms)",
-            show_header=True,
-            header_style="bold cyan",
-            border_style="blue",
-            show_lines=True,
-        )
-        table.add_column("#", justify="center", width=3)
-        table.add_column("Score", justify="right")
-        table.add_column("ID", justify="right", style="magenta")
-        table.add_column("Date", justify="center", style="cyan")
-        table.add_column("Sender", style="green")
-        table.add_column("Reply Root", justify="center", style="yellow")
-        table.add_column("Message Text", style="white", overflow="fold")
-
-        for idx, h in enumerate(s2["hits"], 1):
-            score = h["similarity"]
-            sc_color = "bold green" if score >= 0.75 else ("yellow" if score >= 0.5 else "red")
-            table.add_row(
-                str(idx),
-                f"[{sc_color}]{score:.4f}[/{sc_color}]",
-                str(h["id"]),
-                h["date"],
-                h["sender_name"],
-                str(h["reply_root_id"] or "-"),
-                h["text"],
-            )
-        console.print(table)
-
-        # Step 3: Threads summary
         console.print(
             Panel(
-                f"Reconstructed [bold cyan]{s3['thread_count']}[/bold cyan] conversation threads from the {s2['count']} hits.\n"
-                + "\n".join([f"• Thread #{t['root_id']} ({t['message_count']} messages, best score: {t['best_similarity']})" for t in s3["threads"]]),
-                title="[bold blue]Step 3: Conversation Thread Reconstruction[/bold blue]",
-                border_style="blue",
-            )
-        )
-
-        # Step 4: Decider / Pruning results
-        console.print(
-            Panel(
-                f"Evaluated [bold]{s4['total_evaluated']}[/bold] conversations with /v1/systemone:\n"
-                f"[bold green]✔ Kept: {s4['kept_count']}[/bold green] | [bold red]✘ Pruned: {s4['pruned_count']}[/bold red] ({s4['elapsed_ms']}ms)",
-                title="[bold magenta]Step 4: Decider Pruning (/v1/systemone)[/bold magenta]",
+                f"[bold]Mode:[/bold] [magenta]{plan['mode']}[/magenta] | "
+                f"[bold]Source:[/bold] [cyan]{plan['planner_source']}[/cyan] | "
+                f"[bold]LLM Called:[/bold] {diag.get('llm_called')} | "
+                f"[bold]Triggers:[/bold] {', '.join(diag.get('triggers') or ['none'])}\n"
+                f"[bold]Rewritten:[/bold] {plan['rewritten_query']}\n"
+                f"[bold]Sub-queries:[/bold] {len(plan.get('sub_queries', []))} | "
+                f"[bold]Reason:[/bold] {plan.get('planner_reason', '-')}",
+                title="[bold magenta]Step 2: Query Planner[/bold magenta]",
                 border_style="magenta",
             )
         )
 
-        for d in s4["decisions"]:
-            status_text = "[bold green]KEPT[/bold green]" if d["is_relevant"] else "[bold red]PRUNED[/bold red]"
-            console.print(f"  • Thread #{d['root_id']}: {status_text} (conf: {d['confidence']*100:.0f}%) - {d['reason']}")
-
-        # Step 5: Final kept conversation texts
-        if s4["kept_threads"]:
-            console.print("\n[bold green]=== Final Relevant Conversations ===[/bold green]")
-            for k in s4["kept_threads"]:
-                t = k["thread"]
-                console.print(
-                    Panel(
-                        t["combined_text"],
-                        title=f"Thread #{t['root_id']} ({t['message_count']} messages, score: {t['best_similarity']})",
-                        border_style="green",
+        for sq_res in s3.get("subquery_results", []):
+            if sq_res["mode"] == "discovery":
+                t = Table(title=f"Discovery: {sq_res['label']}", show_lines=True)
+                t.add_column("Entity")
+                t.add_column("Total")
+                t.add_column("+ / - / ~")
+                t.add_column("Latest")
+                t.add_column("Score")
+                for c in sq_res.get("discovered_candidates", []):
+                    t.add_row(
+                        c["canonical_name"],
+                        str(c["total_claims"]),
+                        f"{c['pos_count']} / {c['neg_count']} / {c['mix_count']}",
+                        c["latest_date"],
+                        str(c["bayesian_score"]),
                     )
+                console.print(t)
+            else:
+                t = Table(title=f"Claims ({sq_res['label']} | Rung {sq_res['rung_used']})", show_lines=True)
+                t.add_column("Score")
+                t.add_column("Type/Sent")
+                t.add_column("Claim")
+                for c in sq_res.get("claims", []):
+                    t.add_row(
+                        f"{c['final_score']:.3f}",
+                        f"{c['claim_type']} / {c['sentiment']}",
+                        c["claim_text"],
+                    )
+                console.print(t)
+
+        if result.get("context_text"):
+            console.print(
+                Panel(
+                    result["context_text"],
+                    title=f"[bold blue]Step 4: Grounded Context ({result['total_claims_kept']} claims, {result['total_elapsed_ms']}ms)[/bold blue]",
+                    border_style="blue",
                 )
-        else:
-            console.print("\n[yellow]No conversations kept after decider pruning (all were pruned).[/yellow]")
-
-    else:
-        # Plain text output
-        print(f"\n--- Step 1: Query Embedding ---")
-        print(f"Dimension: {s1['dimension']} | Latency: {s1['elapsed_ms']}ms")
-
-        print(f"\n--- Step 2: Semantic DB Hits ({s2['count']}) ---")
-        for idx, h in enumerate(s2["hits"], 1):
-            print(f"[{idx}] Score: {h['similarity']:.4f} | ID: #{h['id']} | Root: #{h['reply_root_id']} | Text: {h['text'][:60]}")
-
-        print(f"\n--- Step 3: Thread Reconstruction ---")
-        print(f"Reconstructed {s3['thread_count']} conversation threads.")
-
-        print(f"\n--- Step 4: Decider Pruning ---")
-        print(f"Kept: {s4['kept_count']} | Pruned: {s4['pruned_count']}")
-        for d in s4["decisions"]:
-            verdict = "KEPT" if d["is_relevant"] else "PRUNED"
-            print(f"Thread #{d['root_id']}: {verdict} - {d['reason']}")
-
-
-async def interactive_loop(colab_url: str, default_n: int = 5, api_key: str = "", decider_model: Optional[str] = None):
-    """Main interactive prompt loop."""
-    print()
-    key_display = f"{api_key[:6]}..." if len(api_key) > 6 else (api_key or "None")
-    model_display = decider_model or "default"
-    if HAS_RICH and console:
-        console.print(
-            Panel(
-                f"[bold green]Connected to PostgreSQL Database[/bold green]\n"
-                f"[bold]Base URL:[/bold] [cyan]{colab_url}[/cyan]\n"
-                f"[bold]X-API-Key:[/bold] [yellow]{key_display}[/yellow]\n"
-                f"[bold]Decider Model:[/bold] [magenta]{model_display}[/magenta]\n\n"
-                f"• Enter your search query in Persian or English.\n"
-                f"• Type [bold red]q[/bold red] or [bold red]exit[/bold red] to quit.\n"
-                f"[dim]Tip: You can also use the Web UI at http://localhost:8000[/dim]",
-                title="QUT Semantic QA - Interactive Search & Pruning Pipeline",
-                border_style="green",
             )
-        )
     else:
-        print("=== QUT Semantic QA - Pipeline ===")
-        print(f"Base URL: {colab_url} | API Key: {key_display} | Decider Model: {model_display}")
-        print("Type 'q' or 'exit' to quit.\n")
+        print(f"\n=== Mode: {plan['mode']} | Source: {plan['planner_source']} ===")
+        print(f"Rewritten: {plan['rewritten_query']}")
+        print(result.get("context_text", ""))
 
-    current_n = default_n
 
-    while True:
-        try:
-            query = input("\n📝 Enter question / query: ").strip()
-        except (EOFError, KeyboardInterrupt):
-            print("\nExiting...")
+async def _run_with_interactive_cli(
+    query: str,
+    *,
+    embed_url: str,
+    planner_url: str,
+    planner_model: str,
+    planner_mode: str,
+    top_n: int,
+    api_key: str,
+) -> dict:
+    result = await run_complete_workflow(
+        query,
+        base_url=embed_url,
+        top_n=top_n,
+        api_key=api_key,
+        planner_url=planner_url,
+        planner_model=planner_model,
+        planner_mode=planner_mode,
+        ambiguity_mode="interactive",
+    )
+
+    while result.get("needs_clarification") and result.get("ambiguous_groups"):
+        grp = result["ambiguous_groups"][0]
+        print(f"\nAmbiguous mention '{grp['mention']}'. Pick an option:")
+        cands = grp.get("candidates", [])
+        for idx, c in enumerate(cands, 1):
+            print(f"  [{idx}] {c['canonical_name']} ({c.get('entity_type')})")
+        print("  [a] All of the above")
+        raw = input("Choice: ").strip().lower()
+        if raw == "a":
+            picked = [int(c["entity_id"]) for c in cands if c.get("entity_id") is not None]
+        elif raw.isdigit() and 1 <= int(raw) <= len(cands):
+            picked = [int(cands[int(raw) - 1]["entity_id"])]
+        else:
             break
 
-        if not query:
-            continue
+        result = await run_complete_workflow(
+            query,
+            base_url=embed_url,
+            top_n=top_n,
+            api_key=api_key,
+            planner_url=planner_url,
+            planner_model=planner_model,
+            planner_mode=planner_mode,
+            ambiguity_mode="interactive",
+            override_plan=result["plan"],
+            selected_entity_ids=picked,
+        )
 
-        if query.lower() in ("q", "quit", "exit"):
-            print("Goodbye!")
-            break
-
-        n_input = input(f"Top N candidate messages [default {current_n}]: ").strip()
-        if n_input.isdigit() and int(n_input) > 0:
-            current_n = int(n_input)
-
-        try:
-            if HAS_RICH and console:
-                with console.status("[bold cyan]Running complete workflow (Embedding -> DB Search -> Threads -> Decider)..."):
-                    result = await run_complete_workflow(query, colab_url, top_n=current_n, api_key=api_key, decider_model=decider_model)
-            else:
-                print("Running complete workflow...")
-                result = await run_complete_workflow(query, colab_url, top_n=current_n, api_key=api_key, decider_model=decider_model)
-
-            print_step_results(result)
-
-        except Exception as e:
-            if HAS_RICH and console:
-                console.print(f"[bold red]Error:[/bold red] {e}")
-            else:
-                print(f"Error: {e}")
+    return result
 
 
-async def main():
-    parser = argparse.ArgumentParser(
-        description="Interactive Semantic Search & Pruning Pipeline in PostgreSQL using Diba-Embed & SystemOne."
-    )
-    parser.add_argument(
-        "--url",
-        type=str,
-        default=None,
-        help="Google Colab / Cloudflare Base URL for embedding and decider endpoints.",
-    )
-    parser.add_argument(
-        "--api-key",
-        type=str,
-        default=None,
-        help="API key for X-API-Key authentication header.",
-    )
-    parser.add_argument(
-        "--top-n",
-        type=int,
-        default=5,
-        help="Default number of candidate messages to retrieve (default: 5).",
-    )
-    parser.add_argument(
-        "--query",
-        type=str,
-        default=None,
-        help="Run a single search query non-interactively and exit.",
-    )
-    parser.add_argument(
-        "--decider-model",
-        type=str,
-        default=os.getenv("DECIDER_MODEL", os.getenv("DECIDER_MODEL_NAME", os.getenv("MIZAN_DECIDER_MODEL", os.getenv("MIZAN_MODEL", None)))),
-        help="Decider model name (e.g. for external endpoints).",
-    )
-
+async def main() -> None:
+    parser = argparse.ArgumentParser(description="Interactive Claim-Graph & Query Planner CLI")
+    parser.add_argument("--url", type=str, default=DEFAULT_DIBA_EMBED_URL, help="Diba-Embed URL")
+    parser.add_argument("--planner-url", type=str, default=DEFAULT_PLANNER_URL, help="Planner LLM URL")
+    parser.add_argument("--planner-model", type=str, default=DEFAULT_PLANNER_MODEL, help="Planner model")
+    parser.add_argument("--planner-mode", type=str, default="adaptive", help="adaptive | always_llm | deterministic_only")
+    parser.add_argument("--api-key", type=str, default=os.getenv("API_KEY", ""), help="Optional API key")
+    parser.add_argument("--top-n", type=int, default=8, help="Default claims quota per sub-query")
+    parser.add_argument("--query", type=str, default=None, help="Run a single query and exit")
     args = parser.parse_args()
-    colab_url = resolve_endpoint_url(args.url)
-    api_key = (args.api_key or API_KEY).strip()
-    decider_model = (args.decider_model or "").strip() or None
 
     await Tortoise.init(TORTOISE_ORM)
-
     try:
         if args.query:
-            result = await run_complete_workflow(args.query, colab_url, top_n=args.top_n, api_key=api_key, decider_model=decider_model)
-            print_step_results(result)
+            res = await _run_with_interactive_cli(
+                args.query,
+                embed_url=args.url,
+                planner_url=args.planner_url,
+                planner_model=args.planner_model,
+                planner_mode=args.planner_mode,
+                top_n=args.top_n,
+                api_key=args.api_key,
+            )
+            print_step_results(res)
         else:
-            await interactive_loop(colab_url, default_n=args.top_n, api_key=api_key, decider_model=decider_model)
+            print("QUT Claim-Graph RAG CLI (type 'q' to exit)")
+            while True:
+                q = input("\n📝 Query: ").strip()
+                if not q:
+                    continue
+                if q.lower() in ("q", "quit", "exit"):
+                    break
+                res = await _run_with_interactive_cli(
+                    q,
+                    embed_url=args.url,
+                    planner_url=args.planner_url,
+                    planner_model=args.planner_model,
+                    planner_mode=args.planner_mode,
+                    top_n=args.top_n,
+                    api_key=args.api_key,
+                )
+                print_step_results(res)
     finally:
         await Tortoise.close_connections()
 

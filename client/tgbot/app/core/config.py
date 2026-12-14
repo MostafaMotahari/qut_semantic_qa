@@ -2,6 +2,8 @@
 Centralised settings — loaded from environment variables (or .env).
 """
 
+from typing import Literal
+
 from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -46,13 +48,13 @@ class Settings(BaseSettings):
     taskiq_dashboard_url: str = Field("http://taskiq-dashboard:8000", alias="TASKIQ_DASHBOARD_URL")
     taskiq_dashboard_token: str = Field("changeme", alias="TASKIQ_DASHBOARD_TOKEN")
 
-    # ── Decider / Pruning Model (choice schema, local CPU or external endpoint) ──
+    # ── Decider / Pruning Model (routed via llm-proxy by default) ────────────
     decider_url: str = Field(
-        "http://mizan-decider:8080/v1/systemone",
+        "http://llm-proxy:8000/v1/systemone",
         validation_alias=AliasChoices("DECIDER_URL", "DECIDER_MODEL_URL", "MIZAN_DECIDER_URL", "MIZAN_URL"),
     )
     decider_model: str | None = Field(
-        None,
+        "general",
         validation_alias=AliasChoices("DECIDER_MODEL", "DECIDER_MODEL_NAME", "MIZAN_DECIDER_MODEL", "MIZAN_MODEL"),
     )
 
@@ -72,9 +74,34 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("CHAT_MODEL", "CHAT_MODEL_NAME", "LLM_MODEL", "IBNSINA_CHAT_MODEL"),
     )
 
+    # ── Query Planner & Claim-Graph RAG Settings ─────────────────────────────
+    planner_url: str = Field(
+        "http://llm-proxy:8000/v1/chat/completions",
+        validation_alias=AliasChoices("PLANNER_URL", "PLANNER_MODEL_URL"),
+    )
+    planner_model: str = Field(
+        "gemini-2.5-flash",
+        validation_alias=AliasChoices("PLANNER_MODEL", "PLANNER_MODEL_NAME"),
+    )
+    planner_mode: Literal["adaptive", "always_llm", "deterministic_only"] = Field(
+        "adaptive",
+        alias="PLANNER_MODE",
+    )
+    planner_timeout_sec: float = Field(25.0, alias="PLANNER_TIMEOUT_SEC")
+    planner_api_key: str | None = Field(
+        None,
+        validation_alias=AliasChoices("PLANNER_API_KEY", "PLANNER_MODEL_API_KEY"),
+    )
+    ambiguity_mode: Literal["interactive", "partition"] = Field(
+        "interactive",
+        alias="AMBIGUITY_MODE",
+    )
+    catalog_refresh_ttl_sec: int = Field(1800, alias="CATALOG_REFRESH_TTL_SEC")
+    use_decider_on_borderline: bool = Field(True, alias="USE_DECIDER_ON_BORDERLINE")
+
     # ── Search & Retrieval Settings ──────────────────────────────────────────
     top_n_results: int = Field(
-        5,
+        8,
         validation_alias=AliasChoices("TOP_N_RESULTS", "TOP_N", "VECTOR_SEARCH_LIMIT", "SEARCH_TOP_N"),
     )
 
@@ -142,6 +169,11 @@ class Settings(BaseSettings):
     def effective_chat_api_key(self) -> str | None:
         """API key for the text generation pipeline, falling back to global api_key."""
         return self.chat_api_key or self.api_key
+
+    @property
+    def effective_planner_api_key(self) -> str | None:
+        """API key for the query planner model, falling back to chat_api_key / api_key."""
+        return self.planner_api_key or self.chat_api_key or self.api_key
 
     @property
     def db_url(self) -> str:
