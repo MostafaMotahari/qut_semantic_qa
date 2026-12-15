@@ -377,31 +377,53 @@ async def _query_rung_claim_ids(
     limit: int = 60,
 ) -> dict[int, float]:
     """Return `{claim_id: avg_entity_confidence}` for Rung 1, 2, or 3."""
-    params: list[Any] = [req_entity_ids, min_confidence, excluded_entity_ids, exclude_claim_types, limit]
+    params: list[Any] = []
+
+    def _bind(val: Any) -> int:
+        params.append(val)
+        return len(params)
+
+    if rung == 1:
+        p_ent = _bind(req_entity_ids)
+        p_conf = _bind(min_confidence)
+        p_sec = None
+    elif rung == 2:
+        p_ent = _bind(req_entity_ids[0])
+        p_conf = _bind(min_confidence)
+        p_sec = _bind(req_entity_ids[1:])
+    else:
+        p_ent = _bind(req_entity_ids[0])
+        p_conf = _bind(min_confidence)
+        p_sec = None
+
+    excl_entity_clause = ""
+    if excluded_entity_ids:
+        p_excl = _bind(excluded_entity_ids)
+        excl_entity_clause = f"""
+            AND NOT EXISTS (
+                SELECT 1 FROM conversationentityclaim ex
+                WHERE ex.claim_id = cc.id AND ex.entity_id = ANY(${p_excl}::int[])
+            )
+        """
+
+    excl_type_clause = ""
+    if exclude_claim_types:
+        p_type = _bind(exclude_claim_types)
+        excl_type_clause = f"AND (cc.claim_type IS NULL OR cc.claim_type <> ALL(${p_type}::text[]))"
+
     date_clause = ""
     if date_after is not None:
-        params.append(date_after)
+        p_date = _bind(date_after)
         date_clause = f"""
             AND EXISTS (
                 SELECT 1
                 FROM conversation_claim_source_message ccsm_d
                 JOIN message m_d ON m_d.id = ccsm_d.message_id
-                WHERE ccsm_d.claim_id = cc.id AND m_d.date >= ${len(params)}
+                WHERE ccsm_d.claim_id = cc.id AND m_d.date >= ${p_date}::timestamptz
             )
         """
 
-    excl_entity_clause = """
-        AND NOT EXISTS (
-            SELECT 1 FROM conversationentityclaim ex
-            WHERE ex.claim_id = cc.id AND ex.entity_id = ANY($3::int[])
-        )
-    """ if excluded_entity_ids else ""
-
-    excl_type_clause = (
-        "AND (cc.claim_type IS NULL OR cc.claim_type <> ALL($4::text[]))"
-        if exclude_claim_types
-        else ""
-    )
+    p_limit = _bind(limit)
 
     if rung == 1:
         sql = f"""
@@ -410,61 +432,55 @@ async def _query_rung_claim_ids(
                 AVG(COALESCE(cec.confidence, 0.8)) AS avg_conf
             FROM conversationclaim AS cc
             JOIN conversationentityclaim AS cec ON cec.claim_id = cc.id
-            WHERE cec.entity_id = ANY($1::int[])
-              AND COALESCE(cec.confidence, 0.8) >= $2
+            WHERE cec.entity_id = ANY(${p_ent}::int[])
+              AND COALESCE(cec.confidence, 0.8) >= ${p_conf}::float8
               {excl_entity_clause}
               {excl_type_clause}
               {date_clause}
             GROUP BY cc.id
             HAVING COUNT(DISTINCT cec.entity_id) = {len(req_entity_ids)}
             ORDER BY AVG(COALESCE(cec.confidence, 0.8)) DESC, cc.id DESC
-            LIMIT $5;
+            LIMIT ${p_limit}::int;
         """
     elif rung == 2:
         # Claims with primary entity whose conversation_id also contains secondary entity(ies)
-        primary_id = req_entity_ids[0]
-        secondary_ids = req_entity_ids[1:]
-        params[0] = primary_id
-        params.append(secondary_ids)
-        sec_idx = len(params)
         sql = f"""
             SELECT
                 cc.id AS claim_id,
                 COALESCE(cec.confidence, 0.75) AS avg_conf
             FROM conversationclaim AS cc
             JOIN conversationentityclaim AS cec ON cec.claim_id = cc.id
-            WHERE cec.entity_id = $1
-              AND COALESCE(cec.confidence, 0.75) >= $2
+            WHERE cec.entity_id = ${p_ent}::int
+              AND COALESCE(cec.confidence, 0.75) >= ${p_conf}::float8
               AND EXISTS (
                   SELECT 1
                   FROM conversationclaim cc2
                   JOIN conversationentityclaim cec2 ON cec2.claim_id = cc2.id
                   WHERE cc2.conversation_id = cc.conversation_id
-                    AND cec2.entity_id = ANY(${sec_idx}::int[])
-                    AND COALESCE(cec2.confidence, 0.75) >= $2
+                    AND cec2.entity_id = ANY(${p_sec}::int[])
+                    AND COALESCE(cec2.confidence, 0.75) >= ${p_conf}::float8
               )
               {excl_entity_clause}
               {excl_type_clause}
               {date_clause}
             ORDER BY COALESCE(cec.confidence, 0.75) DESC, cc.id DESC
-            LIMIT $5;
+            LIMIT ${p_limit}::int;
         """
     else:
         # Rung 3: fallback to primary entity alone
-        params[0] = req_entity_ids[0]
         sql = f"""
             SELECT
                 cc.id AS claim_id,
                 COALESCE(cec.confidence, 0.75) AS avg_conf
             FROM conversationclaim AS cc
             JOIN conversationentityclaim AS cec ON cec.claim_id = cc.id
-            WHERE cec.entity_id = $1
-              AND COALESCE(cec.confidence, 0.75) >= $2
+            WHERE cec.entity_id = ${p_ent}::int
+              AND COALESCE(cec.confidence, 0.75) >= ${p_conf}::float8
               {excl_entity_clause}
               {excl_type_clause}
               {date_clause}
             ORDER BY COALESCE(cec.confidence, 0.75) DESC, cc.id DESC
-            LIMIT $5;
+            LIMIT ${p_limit}::int;
         """
 
     rows = await conn.execute_query_dict(sql, params)
@@ -499,7 +515,7 @@ async def _query_topic_and_vector_claim_ids(
         if date_after is not None:
             params.append(date_after)
             clauses.append(
-                f"EXISTS (SELECT 1 FROM conversation_claim_source_message ccsm_d JOIN message m_d ON m_d.id = ccsm_d.message_id WHERE ccsm_d.claim_id = cc.id AND m_d.date >= ${len(params)})"
+                f"EXISTS (SELECT 1 FROM conversation_claim_source_message ccsm_d JOIN message m_d ON m_d.id = ccsm_d.message_id WHERE ccsm_d.claim_id = cc.id AND m_d.date >= ${len(params)}::timestamptz)"
             )
         return (" AND " + " AND ".join(clauses)) if clauses else ""
 
@@ -546,7 +562,7 @@ async def _query_topic_and_vector_claim_ids(
     clean_kws = [kw.strip() for kw in sq.lexical_keywords if len(kw.strip()) >= 2][:4]
     if clean_kws:
         params_k: list[Any] = [f"%{kw}%" for kw in clean_kws]
-        like_ors = " OR ".join(f"cc.claim_text ILIKE ${i}" for i in range(1, len(clean_kws) + 1))
+        like_ors = " OR ".join(f"cc.claim_text ILIKE ${i}::text" for i in range(1, len(clean_kws) + 1))
         extra_k = _common_filters(len(params_k) + 1, params_k)
         rows_k = await conn.execute_query_dict(
             f"""
@@ -693,10 +709,22 @@ async def _execute_discovery_subquery(
 
     cand_rows: list[dict[str, Any]] = []
     if anchor_ids:
-        # 2-Hop Claim-Level Discovery
-        params: list[Any] = [anchor_ids, target_type, exc_ids, excl_types]
+        # 2-Hop Claim-Level Discovery (bind every optional parameter contiguously)
+        params: list[Any] = [anchor_ids, target_type]
+        excl_cand_clause = ""
+        if exc_ids:
+            params.append(exc_ids)
+            excl_cand_clause = f"AND NOT (target.id = ANY(${len(params)}::int[]))"
+        excl_type_clause_1 = ""
+        excl_type_clause_2 = ""
+        if excl_types:
+            params.append(excl_types)
+            p_exct = len(params)
+            excl_type_clause_1 = f"AND (cc.claim_type IS NULL OR cc.claim_type <> ALL(${p_exct}::text[]))"
+            excl_type_clause_2 = f"AND (cc2.claim_type IS NULL OR cc2.claim_type <> ALL(${p_exct}::text[]))"
+
         cand_rows = await conn.execute_query_dict(
-            """
+            f"""
             SELECT
                 target.id AS entity_id,
                 target.canonical_name,
@@ -717,10 +745,10 @@ async def _execute_discovery_subquery(
             WHERE cec_anchor.entity_id = ANY($1::int[])
               AND COALESCE(cec_anchor.confidence, 0.8) >= 0.60
               AND COALESCE(cec_target.confidence, 0.8) >= 0.60
-              AND target.entity_type = $2
+              AND target.entity_type = $2::text
               AND NOT (target.id = ANY($1::int[]))
-              AND NOT (target.id = ANY($3::int[]))
-              AND (cc.claim_type IS NULL OR cc.claim_type <> ALL($4::text[]))
+              {excl_cand_clause}
+              {excl_type_clause_1}
             GROUP BY target.id, target.canonical_name, target.entity_type, target.description
             ORDER BY total_claims DESC, latest_date DESC NULLS LAST
             LIMIT 25;
@@ -731,7 +759,7 @@ async def _execute_discovery_subquery(
         # Conversation-level 2-hop bridge if claim-level yielded fewer than 2 candidates
         if len(cand_rows) < 2:
             bridge_rows = await conn.execute_query_dict(
-                """
+                f"""
                 SELECT
                     target.id AS entity_id,
                     target.canonical_name,
@@ -751,10 +779,10 @@ async def _execute_discovery_subquery(
                 LEFT JOIN conversation_claim_source_message AS ccsm ON ccsm.claim_id = cc2.id
                 LEFT JOIN message AS m ON m.id = ccsm.message_id
                 WHERE cec_anchor.entity_id = ANY($1::int[])
-                  AND target.entity_type = $2
+                  AND target.entity_type = $2::text
                   AND NOT (target.id = ANY($1::int[]))
-                  AND NOT (target.id = ANY($3::int[]))
-                  AND (cc2.claim_type IS NULL OR cc2.claim_type <> ALL($4::text[]))
+                  {excl_cand_clause}
+                  {excl_type_clause_2}
                 GROUP BY target.id, target.canonical_name, target.entity_type, target.description
                 ORDER BY total_claims DESC, latest_date DESC NULLS LAST
                 LIMIT 25;
@@ -767,13 +795,23 @@ async def _execute_discovery_subquery(
                     cand_rows.append(br)
                     seen_eids.add(int(br["entity_id"]))
     else:
-        # Topic-driven open discovery (no anchor entity)
-        params_t: list[Any] = [target_type, exc_ids, excl_types, expanded_topic_ids]
-        topic_join = (
-            "JOIN conversationtopicclaim AS ctc ON ctc.claim_id = cc.id AND ctc.topic_id = ANY($4::int[])"
-            if expanded_topic_ids
-            else ""
-        )
+        # Topic-driven open discovery (no anchor entity; contiguous $1..$k params)
+        params_t: list[Any] = [target_type]
+        topic_join = ""
+        if expanded_topic_ids:
+            params_t.append(expanded_topic_ids)
+            topic_join = (
+                f"JOIN conversationtopicclaim AS ctc ON ctc.claim_id = cc.id AND ctc.topic_id = ANY(${len(params_t)}::int[])"
+            )
+        excl_open_clause = ""
+        if exc_ids:
+            params_t.append(exc_ids)
+            excl_open_clause = f"AND NOT (target.id = ANY(${len(params_t)}::int[]))"
+        excl_open_type_clause = ""
+        if excl_types:
+            params_t.append(excl_types)
+            excl_open_type_clause = f"AND (cc.claim_type IS NULL OR cc.claim_type <> ALL(${len(params_t)}::text[]))"
+
         cand_rows = await conn.execute_query_dict(
             f"""
             SELECT
@@ -793,10 +831,10 @@ async def _execute_discovery_subquery(
             {topic_join}
             LEFT JOIN conversation_claim_source_message AS ccsm ON ccsm.claim_id = cc.id
             LEFT JOIN message AS m ON m.id = ccsm.message_id
-            WHERE target.entity_type = $1
+            WHERE target.entity_type = $1::text
               AND COALESCE(cec.confidence, 0.8) >= 0.65
-              AND NOT (target.id = ANY($2::int[]))
-              AND (cc.claim_type IS NULL OR cc.claim_type <> ALL($3::text[]))
+              {excl_open_clause}
+              {excl_open_type_clause}
             GROUP BY target.id, target.canonical_name, target.entity_type, target.description
             ORDER BY total_claims DESC, latest_date DESC NULLS LAST
             LIMIT 25;
@@ -1153,7 +1191,7 @@ async def _fallback_raw_message_search(
         clean_terms = [f"%{t.strip()}%" for t in unmatched_mentions if len(t.strip()) >= 2][:3]
         if clean_terms:
             like_sql = " OR ".join(
-                f"COALESCE(m.text, m.normalized_text, '') ILIKE ${i}"
+                f"COALESCE(m.text, m.normalized_text, '') ILIKE ${i}::text"
                 for i in range(1, len(clean_terms) + 1)
             )
             rows = await conn.execute_query_dict(

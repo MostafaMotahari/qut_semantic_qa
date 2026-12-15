@@ -109,6 +109,14 @@ class PipelineTracer:
             rec.details.update(details)
         await self._emit()
 
+    async def update_step_details(self, step: str, details: dict[str, Any]) -> None:
+        """Update details on an already-running step without resetting its timer, and emit live labels."""
+        rec = self._by_name.get(step)
+        if rec is None:
+            return
+        rec.details.update(details)
+        await self._emit()
+
     async def skip_step(
         self,
         step: str,

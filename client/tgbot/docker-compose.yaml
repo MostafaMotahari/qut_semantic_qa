@@ -10,6 +10,10 @@ services:
     container_name: tgbot
     restart: unless-stopped
     env_file: .env
+    environment:
+      CATALOG_CACHE_DIR: /app/.cache/qut_rag_catalog
+    volumes:
+      - catalog_cache:/app/.cache/qut_rag_catalog
     command: python main.py
     networks:
       - infra
@@ -23,6 +27,10 @@ services:
     container_name: tgbot-worker
     restart: unless-stopped
     env_file: .env
+    environment:
+      CATALOG_CACHE_DIR: /app/.cache/qut_rag_catalog
+    volumes:
+      - catalog_cache:/app/.cache/qut_rag_catalog
     command: >
       taskiq worker app.worker:broker app.tasks.qa_tasks
       --workers ${TASKIQ_CONCURRENCY:-4}
@@ -46,6 +54,9 @@ services:
     networks:
       - infra
     restart: "no"
+
+volumes:
+  catalog_cache:
 
 networks:
   infra:

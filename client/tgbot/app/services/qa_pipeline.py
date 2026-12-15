@@ -35,10 +35,17 @@ _CATALOG_CACHE: CatalogIndex | None = None
 
 
 def get_catalog_index() -> CatalogIndex:
-    """Return process-wide TTL-cached `CatalogIndex`."""
+    """Return process-wide TTL-cached `CatalogIndex` backed by persistent cache_dir."""
     global _CATALOG_CACHE
-    if _CATALOG_CACHE is None or _CATALOG_CACHE.ttl_sec != settings.catalog_refresh_ttl_sec:
-        _CATALOG_CACHE = CatalogIndex(ttl_sec=settings.catalog_refresh_ttl_sec)
+    if (
+        _CATALOG_CACHE is None
+        or _CATALOG_CACHE.ttl_sec != settings.catalog_refresh_ttl_sec
+        or str(_CATALOG_CACHE.cache_dir) != str(settings.catalog_cache_dir)
+    ):
+        _CATALOG_CACHE = CatalogIndex(
+            ttl_sec=settings.catalog_refresh_ttl_sec,
+            cache_dir=settings.catalog_cache_dir,
+        )
     return _CATALOG_CACHE
 
 

@@ -78,6 +78,32 @@ class PipelineConfig:
     db_connection_name: str = "ai_data"
 
 
+def _clamp_float(val: Any, *, default: float, lo: float, hi: float) -> float:
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return default
+    if num != num:  # NaN
+        return default
+    return max(lo, min(hi, num))
+
+
+def _clamp_int(val: Any, *, default: int, lo: int, hi: int) -> int:
+    try:
+        num = int(round(float(val)))
+    except (TypeError, ValueError):
+        return default
+    return max(lo, min(hi, num))
+
+
+_VALID_CLAIM_TYPES = frozenset(
+    {"fact", "opinion", "experience", "recommendation", "warning", "question", "rumor", "announcement", "other"}
+)
+_VALID_RECENCY = frozenset({"normal", "prefer_recent", "strict_recent", "historical"})
+_VALID_ROLES = frozenset({"anchor", "subject", "compared", "excluded"})
+_VALID_SENTIMENTS = frozenset({"positive", "negative", "neutral", "mixed", "not_negative"})
+
+
 class ResolvedEntityRef(BaseModel):
     """Reference to a grounded entity from `conversationentity`."""
 
@@ -90,7 +116,18 @@ class ResolvedEntityRef(BaseModel):
     @field_validator("canonical_name")
     @classmethod
     def _clean_name(cls, v: str) -> str:
-        return normalize_persian_text(v)[:512] or v.strip()[:512]
+        return normalize_persian_text(v)[:512] or v.strip()[:512] or "entity"
+
+    @field_validator("role", mode="before")
+    @classmethod
+    def _clean_role(cls, v: Any) -> str:
+        s = str(v or "").strip().lower()
+        return s if s in _VALID_ROLES else "subject"
+
+    @field_validator("match_confidence", mode="before")
+    @classmethod
+    def _clamp_conf(cls, v: Any) -> float:
+        return _clamp_float(v, default=0.8, lo=0.0, hi=1.0)
 
 
 class TopicIntent(BaseModel):
@@ -107,6 +144,11 @@ class TopicIntent(BaseModel):
         slug = normalize_topic_slug(v)
         return slug or v.strip()[:512]
 
+    @field_validator("weight", mode="before")
+    @classmethod
+    def _clamp_weight(cls, v: Any) -> float:
+        return _clamp_float(v, default=1.0, lo=0.0, hi=2.0)
+
 
 class SentimentConstraint(BaseModel):
     """Constraint filtering or ranking candidates by sentiment on a topic."""
@@ -121,6 +163,12 @@ class SentimentConstraint(BaseModel):
             return None
         slug = normalize_topic_slug(v)
         return slug or None
+
+    @field_validator("desired_sentiment", mode="before")
+    @classmethod
+    def _clean_desired_sentiment(cls, v: Any) -> str:
+        s = str(v or "").strip().lower()
+        return s if s in _VALID_SENTIMENTS else "positive"
 
 
 class SubQuerySpec(BaseModel):
@@ -144,6 +192,52 @@ class SubQuerySpec(BaseModel):
     date_after_iso: str | None = None
     quota_claims: int = Field(default=8, ge=2, le=20)
 
+    @field_validator("sub_query_id", mode="before")
+    @classmethod
+    def _clean_sq_id(cls, v: Any) -> str:
+        return (str(v or "").strip()[:64]) or "sq_1"
+
+    @field_validator("label", mode="before")
+    @classmethod
+    def _clean_label(cls, v: Any) -> str:
+        return (str(v or "").strip()[:256]) or "جستجو"
+
+    @field_validator("semantic_query", mode="before")
+    @classmethod
+    def _clean_sem_query(cls, v: Any) -> str:
+        return (str(v or "").strip()[:1000]) or "جستجو"
+
+    @field_validator("preferred_claim_types", "exclude_claim_types", mode="before")
+    @classmethod
+    def _clean_claim_types(cls, v: Any) -> list[str]:
+        if not isinstance(v, list):
+            return []
+        return [
+            s
+            for item in v
+            for s in (str(item or "").strip().lower(),)
+            if s in _VALID_CLAIM_TYPES
+        ]
+
+    @field_validator("recency_mode", mode="before")
+    @classmethod
+    def _clean_recency(cls, v: Any) -> str:
+        s = str(v or "").strip().lower()
+        if s in _VALID_RECENCY:
+            return s
+        if "strict" in s or "new" in s or "latest" in s:
+            return "strict_recent"
+        if "recent" in s:
+            return "prefer_recent"
+        if "hist" in s or "old" in s:
+            return "historical"
+        return "normal"
+
+    @field_validator("quota_claims", mode="before")
+    @classmethod
+    def _clamp_quota(cls, v: Any) -> int:
+        return _clamp_int(v, default=8, lo=2, hi=20)
+
 
 class AmbiguousGroup(BaseModel):
     """Set of competing catalog entities sharing an ambiguous mention in the query."""
@@ -164,6 +258,11 @@ class QueryPlan(BaseModel):
     synthesis_instructions: str = ""
     planner_source: PlannerSource = "llm_planner"
     planner_reason: str = ""
+
+    @field_validator("rewritten_query", mode="before")
+    @classmethod
+    def _clean_rewritten(cls, v: Any) -> str:
+        return (str(v or "").strip()[:1200]) or "پرسش کاربر"
 
 
 # Flat OpenAI-strict JSON Schema (no $defs/$ref) for maximum compatibility with

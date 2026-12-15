@@ -170,10 +170,20 @@ async def run_claim_rag(
 
     # Step 1a: Load / refresh entity & topic catalog
     if tracer is not None:
-        await tracer.start_step("1a_catalog_load", {"diba_embed_url": config.diba_embed_url})
-    load_stats = await active_catalog.ensure_loaded(conn, embed_client)
-    if tracer is not None:
+        await tracer.start_step(
+            "1a_catalog_load",
+            {"diba_embed_url": config.diba_embed_url, "cache_dir": str(active_catalog.cache_dir)},
+        )
+
+        async def _on_catalog_progress(info: dict[str, Any]) -> None:
+            await tracer.update_step_details("1a_catalog_load", info)
+
+        load_stats = await active_catalog.ensure_loaded(
+            conn, embed_client, on_progress=_on_catalog_progress
+        )
         await tracer.end_step("1a_catalog_load", details=load_stats)
+    else:
+        load_stats = await active_catalog.ensure_loaded(conn, embed_client)
 
     history_eids = _collect_history_entity_ids(conversation_history)
 

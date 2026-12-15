@@ -97,6 +97,7 @@ class Settings(BaseSettings):
         alias="AMBIGUITY_MODE",
     )
     catalog_refresh_ttl_sec: int = Field(1800, alias="CATALOG_REFRESH_TTL_SEC")
+    catalog_cache_dir: str = Field("/tmp/qut_rag_catalog_cache", alias="CATALOG_CACHE_DIR")
     use_decider_on_borderline: bool = Field(True, alias="USE_DECIDER_ON_BORDERLINE")
 
     # ── Search & Retrieval Settings ──────────────────────────────────────────

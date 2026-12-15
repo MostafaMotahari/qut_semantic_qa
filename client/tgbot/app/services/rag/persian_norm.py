@@ -183,7 +183,7 @@ def extract_query_ngrams(text: str, min_n: int = 1, max_n: int = 4) -> list[str]
     return spans
 
 
-def fuzzy_ratio(a: str, b: str) -> float:
+def fuzzy_ratio(a: str, b: str, *, normalized: bool = False) -> float:
     """
     Compute fuzzy similarity in [0.0, 100.0] using RapidFuzz WRatio when available,
     falling back to pure-Python SequenceMatcher + token overlap.
@@ -192,12 +192,13 @@ def fuzzy_ratio(a: str, b: str) -> float:
         return 0.0
     if a == b:
         return 100.0
-    na = normalize_lookup_key(a)
-    nb = normalize_lookup_key(b)
-    if na and nb:
-        if na == nb:
-            return 100.0
-        a, b = na, nb
+    if not normalized:
+        na = normalize_lookup_key(a)
+        nb = normalize_lookup_key(b)
+        if na and nb:
+            if na == nb:
+                return 100.0
+            a, b = na, nb
     if _rf_fuzz is not None:
         return float(_rf_fuzz.WRatio(a, b))
 

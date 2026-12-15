@@ -10,7 +10,9 @@ from __future__ import annotations
 import asyncio
 import os
 from pathlib import Path
+import re
 import sys
+import tempfile
 import unittest
 from unittest.mock import AsyncMock, patch
 
@@ -25,10 +27,17 @@ if str(TGBOT_DIR) not in sys.path:
     sys.path.insert(0, str(TGBOT_DIR))
 
 from app.core.broker import PipelineDashboardMiddleware
-from app.services.rag.catalog_linker import CatalogIndex
+from app.services.rag.catalog_linker import CatalogIndex, ground_query_candidates
+from app.services.rag.claim_executor import execute_query_plan
+from app.services.rag.embed_client import EmbedClient
 from app.services.rag.engine import run_claim_rag
 from app.services.rag.flow_tracer import PipelineTracer
-from app.services.rag.planner_schemas import PipelineConfig
+from app.services.rag.planner_schemas import (
+    PipelineConfig,
+    QueryPlan,
+    ResolvedEntityRef,
+    SubQuerySpec,
+)
 
 
 def _minimal_catalog() -> CatalogIndex:
@@ -297,6 +306,291 @@ class TestRunClaimRagTracerIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(labels["current_step"], "out_of_scope")
         self.assertEqual(labels["mode"], "out_of_scope (fast_path)")
         self.assertTrue(labels["flow"])
+
+
+class TestSqlStrictParamBinding(unittest.IsolatedAsyncioTestCase):
+    async def test_all_sql_queries_bind_contiguous_parameters_with_no_gaps(self) -> None:
+        """Catch asyncpg IndeterminateDatatypeError when optional clauses like excluded_entities are empty."""
+        catalog = _minimal_catalog()
+        cfg = PipelineConfig(use_decider_on_borderline=False)
+
+        class StrictParamConn:
+            def __init__(self) -> None:
+                self.queries: list[tuple[str, list]] = []
+
+            async def execute_query_dict(self, sql: str, params=None):
+                p_list = list(params or [])
+                used_idxs = {int(m) for m in re.findall(r"\$(\d+)", sql)}
+                expected_idxs = set(range(1, len(p_list) + 1))
+                if used_idxs != expected_idxs:
+                    raise AssertionError(
+                        f"Parameter mismatch! SQL uses {sorted(used_idxs)} but params count={len(p_list)} "
+                        f"({expected_idxs}). SQL snippet:\n{sql[:400]}"
+                    )
+                self.queries.append((sql, p_list))
+
+                if "FROM conversationentityclaim AS cec_anchor" in sql and "GROUP BY target.id" in sql:
+                    return [
+                        {
+                            "entity_id": 10,
+                            "canonical_name": "دکتر فیروزی",
+                            "entity_type": "professor",
+                            "description": "استاد برق",
+                            "total_claims": 3,
+                            "pos_cnt": 2,
+                            "neg_cnt": 1,
+                            "neu_cnt": 0,
+                            "mix_cnt": 0,
+                            "latest_date": None,
+                        }
+                    ]
+                if "FROM conversationentity AS target" in sql and "GROUP BY target.id" in sql:
+                    return [
+                        {
+                            "entity_id": 10,
+                            "canonical_name": "دکتر فیروزی",
+                            "entity_type": "professor",
+                            "description": "استاد برق",
+                            "total_claims": 2,
+                            "pos_cnt": 2,
+                            "neg_cnt": 0,
+                            "neu_cnt": 0,
+                            "mix_cnt": 0,
+                            "latest_date": None,
+                        }
+                    ]
+                if "HAVING COUNT(DISTINCT cec.entity_id)" in sql:
+                    # Force Rung 2 + Rung 3 paths to also run and get validated!
+                    return []
+                if "WHERE cec.entity_id =" in sql:
+                    return [{"claim_id": 101, "avg_conf": 0.9}]
+                if "FROM conversationclaim AS cc" in sql and "WHERE cc.id = ANY" in sql:
+                    return [
+                        {
+                            "claim_id": 101,
+                            "conversation_id": 1,
+                            "claim_text": "تدریسش عالیه",
+                            "claim_type": "experience",
+                            "evidence_basis": None,
+                            "sentiment": "positive",
+                            "vector_sim": 0.8,
+                            "topic_ids": [1],
+                            "topic_confs": [0.9],
+                            "topic_names": ["teaching_quality"],
+                            "entity_names": ["دکتر فیروزی"],
+                            "latest_date": None,
+                            "sum_likes": 2,
+                            "sum_dislikes": 0,
+                            "sum_hearts": 1,
+                        }
+                    ]
+                return []
+
+        conn = StrictParamConn()
+        async with aiohttp.ClientSession() as session:
+            # 1. Anchor entity_discovery with empty excluded_entities & empty date_after
+            plan_anchor_disc = QueryPlan(
+                mode="entity_discovery",
+                rewritten_query="برای ریاضی یک کدوم استاد رو بردارم؟",
+                sub_queries=[
+                    SubQuerySpec(
+                        sub_query_id="sq_1",
+                        label="کشف استاد",
+                        required_entities=[
+                            ResolvedEntityRef(entity_id=1, canonical_name="ریاضی یک", entity_type="course", role="anchor")
+                        ],
+                        excluded_entities=[],
+                        exclude_claim_types=[],  # Also test empty exclude_claim_types!
+                        target_entity_type="professor",
+                        semantic_query="بهترین استاد ریاضی یک",
+                    )
+                ],
+            )
+            res1 = await execute_query_plan(conn, session, plan_anchor_disc, catalog, cfg, embed_client=None)
+            self.assertEqual(len(res1.subquery_results), 1)
+
+            # 2. Open entity_discovery with empty anchor_ids, empty topics, empty excluded
+            plan_open_disc = QueryPlan(
+                mode="entity_discovery",
+                rewritten_query="بهترین اساتید کیان؟",
+                sub_queries=[
+                    SubQuerySpec(
+                        sub_query_id="sq_1",
+                        label="کشف عمومی",
+                        required_entities=[],
+                        excluded_entities=[],
+                        exclude_claim_types=["question"],
+                        target_entity_type="professor",
+                        topics=[],
+                        semantic_query="بهترین اساتید",
+                    )
+                ],
+            )
+            res2 = await execute_query_plan(conn, session, plan_open_disc, catalog, cfg, embed_client=None)
+            self.assertEqual(len(res2.subquery_results), 1)
+            self.assertGreater(len(conn.queries), 4)
+
+
+class TestPlannerSchemaResilience(unittest.TestCase):
+    def test_clamps_out_of_range_llm_fields(self) -> None:
+        raw = {
+            "mode": "entity_discovery",
+            "rewritten_query": "استاد خوب برای ریاضی",
+            "is_followup": False,
+            "sub_queries": [
+                {
+                    "sub_query_id": "sq_1",
+                    "label": "ریاضی",
+                    "required_entities": [
+                        {
+                            "entity_id": 1,
+                            "canonical_name": "ریاضی یک",
+                            "entity_type": "course",
+                            "role": "invalid_role",
+                            "match_confidence": 1.7,
+                        }
+                    ],
+                    "optional_entities": [],
+                    "excluded_entities": [],
+                    "target_entity_type": "professor",
+                    "topics": [{"topic_id": 1, "topic_name": "teaching_quality", "expand_children": True, "weight": 8.0}],
+                    "sentiment_constraints": [],
+                    "preferred_claim_types": ["experience", "made_up_type"],
+                    "exclude_claim_types": ["question"],
+                    "semantic_query": "استاد ریاضی",
+                    "lexical_keywords": [],
+                    "recency_mode": "recent",
+                    "date_after_iso": None,
+                    "quota_claims": 50,
+                }
+            ],
+            "ambiguous_groups": [],
+            "unmatched_entity_mentions": [],
+            "synthesis_instructions": "",
+            "planner_reason": "test clamp",
+        }
+        plan = QueryPlan.model_validate(raw)
+        sq = plan.sub_queries[0]
+        self.assertEqual(sq.quota_claims, 20)
+        self.assertEqual(sq.required_entities[0].match_confidence, 1.0)
+        self.assertEqual(sq.required_entities[0].role, "subject")
+        self.assertEqual(sq.topics[0].weight, 2.0)
+        self.assertEqual(sq.preferred_claim_types, ["experience"])
+        self.assertEqual(sq.recency_mode, "prefer_recent")
+
+
+class TestPersistentCatalogAndFastScoring(unittest.IsolatedAsyncioTestCase):
+    async def test_disk_cache_persists_across_catalog_instances(self) -> None:
+        class DbConn:
+            async def execute_query_dict(self, sql: str, params=None):
+                if "FROM conversationentity" in sql:
+                    return [
+                        {"id": 1, "canonical_name": "ریاضی یک", "entity_type": "course", "description": "درس پایه", "claim_count": 5},
+                        {"id": 2, "canonical_name": "دکتر فرنام", "entity_type": "professor", "description": "استاد ریاضی", "claim_count": 7},
+                    ]
+                if "FROM conversationtopic" in sql:
+                    return [
+                        {"id": 1, "name": "teaching_quality", "description": "کیفیت تدریس", "parent_id": None, "claim_count": 4},
+                    ]
+                return []
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            embed_calls = 0
+
+            async def fake_embed_texts(self_client, texts, *, is_query, on_batch_done=None):
+                nonlocal embed_calls
+                embed_calls += 1
+                vecs = [[0.5, 0.5] for _ in texts]
+                if on_batch_done is not None:
+                    res = on_batch_done(0, len(texts), vecs)
+                    if asyncio.iscoroutine(res):
+                        await res
+                return vecs
+
+            async with aiohttp.ClientSession() as session:
+                embed_client = EmbedClient(session, "http://diba-embed:8080/v1/embeddings")
+                with patch.object(EmbedClient, "embed_texts", new=fake_embed_texts):
+                    cat1 = CatalogIndex(ttl_sec=1800, cache_dir=tmpdir)
+                    stats1 = await cat1.ensure_loaded(DbConn(), embed_client)
+                    self.assertEqual(stats1["embedded_entities_count"], 2)
+                    self.assertEqual(stats1["embedded_topics_count"], 1)
+                    self.assertEqual(embed_calls, 2)
+                    self.assertTrue((Path(tmpdir) / "entities_vectors.json").exists())
+                    self.assertTrue((Path(tmpdir) / "topics_vectors.json").exists())
+
+                    # Fresh CatalogIndex pointing at the persistent volume dir reloads without calling embed_texts!
+                    cat2 = CatalogIndex(ttl_sec=1800, cache_dir=tmpdir)
+                    stats2 = await cat2.ensure_loaded(DbConn(), embed_client)
+                    self.assertEqual(stats2["embedded_entities_count"], 0)
+                    self.assertEqual(stats2["embedded_topics_count"], 0)
+                    self.assertEqual(stats2["disk_hits_entities"], 2)
+                    self.assertEqual(stats2["disk_hits_topics"], 1)
+                    self.assertEqual(embed_calls, 2)
+
+    async def test_fast_grounding_on_large_catalog_keeps_fuzzy_and_exact_accuracy(self) -> None:
+        cat = CatalogIndex(ttl_sec=3600)
+        entities = [
+            {
+                "id": i,
+                "canonical_name": f"استاد آزمایشی {i}" if i != 5000 else "دکتر معادلات فرنام",
+                "entity_type": "professor",
+                "description": f"توضیح {i}",
+                "claim_count": (i % 10) + 1,
+                "embedding": [0.1, 0.2, 0.3],
+            }
+            for i in range(1, 2001)
+        ]
+        topics = [
+            {"id": j, "name": f"topic_{j}", "description": f"موضوع {j}", "parent_id": None, "claim_count": 2, "embedding": [0.1, 0.2, 0.3]}
+            for j in range(1, 501)
+        ]
+        # Target slightly noisy mention of catalog entity id=1500
+        entities[1499]["canonical_name"] = "معادلات فرنام"
+        cat.load_from_records(entities, topics)
+
+        grounding = await ground_query_candidates("معادلت فرنام چطوره؟", cat, query_vec=[0.1, 0.2, 0.3])
+        self.assertTrue(grounding.candidate_entities)
+        top_ids = {m.entity.id for m in grounding.candidate_entities[:5]}
+        self.assertIn(1500, top_ids)
+        self.assertLess(grounding.scoring_ms, 500.0)
+
+
+class TestEmbedClientBisection(unittest.IsolatedAsyncioTestCase):
+    async def test_bisects_failing_batch_without_redundant_404_probe(self) -> None:
+        called_inputs: list[tuple[str, list[str]]] = []
+
+        class FakeResp:
+            def __init__(self, status: int, body: dict | str) -> None:
+                self.status = status
+                self._body = body
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def json(self):
+                return self._body
+
+            async def text(self):
+                return str(self._body)
+
+        def fake_post(session_self, url, json=None, headers=None, timeout=None):
+            inputs = list((json or {}).get("input") or [])
+            called_inputs.append((str(url), inputs))
+            if len(inputs) > 2:
+                return FakeResp(500, "exceeds ubatch size")
+            return FakeResp(200, {"data": [{"index": idx, "embedding": [1.0, 0.0]} for idx in range(len(inputs))]})
+
+        async with aiohttp.ClientSession() as session:
+            client = EmbedClient(session, "http://diba-embed:8080/v1/embeddings", batch_size=8, timeout_sec=10.0)
+            with patch.object(aiohttp.ClientSession, "post", new=fake_post):
+                vecs = await client.embed_texts([f"doc {i}" for i in range(6)], is_query=False)
+
+        self.assertEqual(len(vecs), 6)
+        # Never probed /v1/embedding when /v1/embeddings returned 500 (only failed once at 6, then split cleanly 3 -> 1+2, 3 -> 1+2)
+        self.assertTrue(all(url.endswith("/v1/embeddings") for url, _ in called_inputs))
 
 
 if __name__ == "__main__":

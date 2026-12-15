@@ -49,8 +49,9 @@ _BACKEND_CATALOG_CACHE: CatalogIndex | None = None
 
 def get_backend_catalog_index(ttl_sec: int = 1800) -> CatalogIndex:
     global _BACKEND_CATALOG_CACHE
+    cache_dir = os.getenv("CATALOG_CACHE_DIR") or "/tmp/qut_rag_catalog_cache"
     if _BACKEND_CATALOG_CACHE is None or _BACKEND_CATALOG_CACHE.ttl_sec != ttl_sec:
-        _BACKEND_CATALOG_CACHE = CatalogIndex(ttl_sec=ttl_sec)
+        _BACKEND_CATALOG_CACHE = CatalogIndex(ttl_sec=ttl_sec, cache_dir=cache_dir)
     return _BACKEND_CATALOG_CACHE
 
 
