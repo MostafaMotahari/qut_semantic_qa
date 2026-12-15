@@ -19,6 +19,7 @@ from .catalog_linker import CatalogIndex, GroundingResult, ground_query_candidat
 from .claim_executor import ExecutedClaim, ExecutionResult, execute_query_plan
 from .context_builder import format_claim_context
 from .embed_client import EmbedClient
+from .flow_tracer import PipelineTracer
 from .planner_schemas import PipelineConfig, QueryPlan
 from .query_planner import apply_clarification_selection, build_query_plan
 
@@ -150,6 +151,7 @@ async def run_claim_rag(
     override_plan: QueryPlan | None = None,
     selected_entity_ids: list[int] | None = None,
     clarification_choices: list[list[int]] | None = None,
+    tracer: PipelineTracer | None = None,
 ) -> dict[str, Any]:
     """
     Execute the complete Claim-Graph retrieval pipeline:
@@ -166,19 +168,42 @@ async def run_claim_rag(
         api_key=config.diba_embed_api_key,
     )
 
-    # Step 1: Load catalog & ground candidates
-    t1 = time.monotonic()
-    await active_catalog.ensure_loaded(conn, embed_client)
+    # Step 1a: Load / refresh entity & topic catalog
+    if tracer is not None:
+        await tracer.start_step("1a_catalog_load", {"diba_embed_url": config.diba_embed_url})
+    load_stats = await active_catalog.ensure_loaded(conn, embed_client)
+    if tracer is not None:
+        await tracer.end_step("1a_catalog_load", details=load_stats)
+
     history_eids = _collect_history_entity_ids(conversation_history)
 
+    # Step 1b: Query embedding + catalog candidate grounding
+    if tracer is not None:
+        await tracer.start_step("1b_query_embed_and_ground")
+
     if override_plan is not None:
+        t1 = time.monotonic()
+        t_emb = time.monotonic()
+        q_vec = (
+            await embed_client.embed_query(override_plan.rewritten_query)
+            if override_plan.mode not in ("out_of_scope", "clarification_needed")
+            else []
+        )
+        q_emb_ms = round((time.monotonic() - t_emb) * 1000.0, 2)
         grounding = GroundingResult(
             query=override_plan.rewritten_query,
-            query_vector=await embed_client.embed_query(override_plan.rewritten_query)
-            if override_plan.mode not in ("out_of_scope", "clarification_needed")
-            else [],
+            query_vector=q_vec,
+            query_embed_ms=q_emb_ms,
             elapsed_ms=round((time.monotonic() - t1) * 1000, 2),
         )
+        if tracer is not None:
+            await tracer.end_step(
+                "1b_query_embed_and_ground",
+                details={"query_embed_ms": q_emb_ms, "mode": "override_plan"},
+            )
+
+        if tracer is not None:
+            await tracer.start_step("2_query_planner", {"source": "user_resolved"})
         plan = override_plan
         if clarification_choices:
             for choice_ids in clarification_choices:
@@ -196,6 +221,16 @@ async def run_claim_rag(
             "elapsed_ms": 0.0,
             "llm_called": False,
         }
+        if tracer is not None:
+            tracer.mode_label = f"{plan.mode} ({plan.planner_source})"
+            await tracer.end_step(
+                "2_query_planner",
+                details={
+                    "mode": plan.mode,
+                    "source": plan.planner_source,
+                    "sub_queries": len(plan.sub_queries),
+                },
+            )
     else:
         grounding = await ground_query_candidates(
             query,
@@ -203,6 +238,26 @@ async def run_claim_rag(
             embed_client=embed_client,
             history_entity_ids=history_eids,
         )
+        if tracer is not None:
+            top_ent = grounding.candidate_entities[0].entity.canonical_name if grounding.candidate_entities else None
+            top_score = grounding.candidate_entities[0].combined_score if grounding.candidate_entities else 0.0
+            await tracer.end_step(
+                "1b_query_embed_and_ground",
+                details={
+                    "query_embed_ms": grounding.query_embed_ms,
+                    "scoring_ms": grounding.scoring_ms,
+                    "candidates": len(grounding.candidate_entities),
+                    "top_entity": top_ent,
+                    "top_score": top_score,
+                    "ambiguities": len(grounding.ambiguous_groups),
+                },
+            )
+
+        if tracer is not None:
+            await tracer.start_step(
+                "2_query_planner",
+                {"planner_mode": config.planner_mode, "planner_model": config.planner_model},
+            )
         plan, planner_diag = await build_query_plan(
             session,
             query,
@@ -212,6 +267,20 @@ async def run_claim_rag(
             conversation_history=conversation_history,
             selected_entity_ids=selected_entity_ids,
         )
+        if tracer is not None:
+            tracer.mode_label = f"{plan.mode} ({plan.planner_source})"
+            await tracer.end_step(
+                "2_query_planner",
+                details={
+                    "mode": plan.mode,
+                    "source": plan.planner_source,
+                    "llm_called": planner_diag.get("llm_called", False),
+                    "planner_model": planner_diag.get("planner_model"),
+                    "triggers": planner_diag.get("triggers", []),
+                    "sub_queries": len(plan.sub_queries),
+                    "llm_error": planner_diag.get("llm_error"),
+                },
+            )
 
     step1_info = {
         "elapsed_ms": grounding.elapsed_ms,
@@ -292,12 +361,21 @@ async def run_claim_rag(
         config,
         embed_client=embed_client,
         base_query_vector=grounding.query_vector,
+        tracer=tracer,
     )
 
     # Step 4: Format Grounded Context
+    if tracer is not None:
+        await tracer.start_step("4_context_builder")
     t4 = time.monotonic()
     context_text = format_claim_context(plan, exec_res)
     step4_elapsed = round((time.monotonic() - t4) * 1000, 2)
+    if tracer is not None:
+        await tracer.end_step(
+            "4_context_builder",
+            elapsed_ms=step4_elapsed,
+            details={"char_count": len(context_text), "claims_kept": exec_res.total_claims_kept},
+        )
 
     return {
         "success": True,

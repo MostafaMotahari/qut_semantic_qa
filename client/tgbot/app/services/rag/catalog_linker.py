@@ -91,6 +91,8 @@ class GroundingResult:
     candidate_entities: list[CandidateEntityMatch] = field(default_factory=list)
     candidate_topics: list[CandidateTopicMatch] = field(default_factory=list)
     ambiguous_groups: list[AmbiguousGroup] = field(default_factory=list)
+    query_embed_ms: float = 0.0
+    scoring_ms: float = 0.0
     elapsed_ms: float = 0.0
 
     @property
@@ -144,6 +146,7 @@ class CatalogIndex:
 
         self._entity_matrix: Any = None
         self._topic_matrix: Any = None
+        self.last_load_stats: dict[str, Any] = {}
 
     @property
     def is_stale(self) -> bool:
@@ -283,14 +286,36 @@ class CatalogIndex:
         embed_client: EmbedClient | None = None,
         *,
         force_refresh: bool = False,
-    ) -> None:
+    ) -> dict[str, Any]:
         """Load entities & topics from PostgreSQL if empty or stale, embedding missing items."""
         if not force_refresh and not self.is_stale:
-            return
+            stats = {
+                "cache_hit": True,
+                "db_load_ms": 0.0,
+                "embed_missing_ms": 0.0,
+                "embedded_entities_count": 0,
+                "embedded_topics_count": 0,
+                "total_entities": len(self.entities),
+                "total_topics": len(self.topics),
+            }
+            self.last_load_stats = stats
+            return stats
 
         async with self._lock:
             if not force_refresh and not self.is_stale:
-                return
+                stats = {
+                    "cache_hit": True,
+                    "db_load_ms": 0.0,
+                    "embed_missing_ms": 0.0,
+                    "embedded_entities_count": 0,
+                    "embedded_topics_count": 0,
+                    "total_entities": len(self.entities),
+                    "total_topics": len(self.topics),
+                }
+                self.last_load_stats = stats
+                return stats
+
+            t_db = time.monotonic()
 
             entity_rows = await conn.execute_query_dict(
                 """
@@ -357,6 +382,11 @@ class CatalogIndex:
                 else:
                     missing_top.append((tid, doc))
 
+            db_load_ms = round((time.monotonic() - t_db) * 1000.0, 2)
+            t_emb = time.monotonic()
+            embedded_ent_cnt = 0
+            embedded_top_cnt = 0
+
             if embed_client is not None:
                 if missing_ent:
                     try:
@@ -365,6 +395,7 @@ class CatalogIndex:
                         )
                         for (eid, _), vec in zip(missing_ent, vecs):
                             ent_vecs[eid] = vec
+                        embedded_ent_cnt = len(vecs)
                     except Exception:
                         pass
                 if missing_top:
@@ -374,9 +405,11 @@ class CatalogIndex:
                         )
                         for (tid, _), vec in zip(missing_top, vecs):
                             top_vecs[tid] = vec
+                        embedded_top_cnt = len(vecs)
                     except Exception:
                         pass
 
+            embed_missing_ms = round((time.monotonic() - t_emb) * 1000.0, 2)
             self.load_from_records(
                 entity_rows,
                 topic_rows,
@@ -387,6 +420,20 @@ class CatalogIndex:
                 self._save_disk_vectors("entities", self.entities)
             if missing_top and top_vecs:
                 self._save_disk_vectors("topics", self.topics)
+
+            stats = {
+                "cache_hit": False,
+                "db_load_ms": db_load_ms,
+                "embed_missing_ms": embed_missing_ms,
+                "disk_hits_entities": len(entity_rows) - len(missing_ent),
+                "disk_hits_topics": len(topic_rows) - len(missing_top),
+                "embedded_entities_count": embedded_ent_cnt,
+                "embedded_topics_count": embedded_top_cnt,
+                "total_entities": len(self.entities),
+                "total_topics": len(self.topics),
+            }
+            self.last_load_stats = stats
+            return stats
 
     def expand_topic_ids(self, root_topic_ids: list[int]) -> list[int]:
         """Return BFS closure over `parent_id` child topics preserving order."""
@@ -610,12 +657,15 @@ async def ground_query_candidates(
     ngrams = extract_query_ngrams(query, min_n=1, max_n=4)
     q_tokens = significant_tokens(query, min_len=2)
 
+    t_emb = time.monotonic()
     q_vec = list(query_vec or [])
     if not q_vec and embed_client is not None:
         try:
             q_vec = await embed_client.embed_query(query)
         except Exception:
             q_vec = []
+    query_embed_ms = round((time.monotonic() - t_emb) * 1000.0, 2)
+    t_score = time.monotonic()
 
     ent_vecs = catalog._score_entity_vectors(q_vec) if q_vec else {}
     top_vecs = catalog._score_topic_vectors(q_vec) if q_vec else {}
@@ -683,5 +733,7 @@ async def ground_query_candidates(
         candidate_entities=entity_matches[:top_entities],
         candidate_topics=topic_matches[:top_topics],
         ambiguous_groups=ambiguous_groups,
+        query_embed_ms=query_embed_ms,
+        scoring_ms=round((time.monotonic() - t_score) * 1000.0, 2),
         elapsed_ms=round((time.monotonic() - t0) * 1000, 2),
     )

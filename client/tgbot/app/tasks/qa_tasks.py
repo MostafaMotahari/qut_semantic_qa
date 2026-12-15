@@ -11,16 +11,17 @@ import html
 import json
 import logging
 import re
+import time
 from typing import Any
 import uuid
 
 from aiogram import Bot
 from aiogram.types import Message as TgMessage
 from redis.asyncio import Redis
-from taskiq import TaskiqEvents, TaskiqState
+from taskiq import Context, TaskiqDepends, TaskiqEvents, TaskiqState
 from tortoise import Tortoise
 
-from app.core.broker import broker
+from app.core.broker import broker, flush_task_progress, publish_task_progress
 from app.core.config import settings
 from app.core.database import close_db, init_db
 from app.keyboards.main import clarification_keyboard
@@ -28,6 +29,7 @@ from app.models.conversation import MessageRole
 from app.repositories.conversation_repo import ConversationRepository
 from app.repositories.query_log_repo import QueryLogRepository
 from app.services.qa_pipeline import run_qa_pipeline
+from app.services.rag import PipelineTracer
 
 logger = logging.getLogger(__name__)
 
@@ -193,11 +195,12 @@ async def process_question(
     override_plan_json: str | None = None,
     selected_entity_ids: list[int] | None = None,
     clarification_choices: list[list[int]] | None = None,
+    context: Context = TaskiqDepends(),
 ) -> dict[str, Any]:
     """
     Main Claim-Graph QA pipeline task.
-    Runs Catalog Grounding -> Query Planner -> Claim-Graph Execution -> Answer Generation,
-    with interactive Telegram button disambiguation when `mode == "clarification_needed"`.
+    Streams live step flow & bottleneck telemetry to TaskIQ Dashboard and returns
+    a full waterfall timing breakdown in `Task result`.
     """
     bot: Bot | None = broker.state.get("bot")
     if bot is None:
@@ -207,11 +210,27 @@ async def process_question(
     if not Tortoise._inited:
         await init_db()
 
+    dashboard_task_id = (
+        context.message.task_id
+        if isinstance(context, Context)
+        else task_id
+    )
+    tracer = PipelineTracer(
+        on_update=lambda labels: publish_task_progress(dashboard_task_id, labels)
+    )
     conv_id = uuid.UUID(conversation_id)
 
     try:
+        await tracer.start_step("0_load_history", {"query_chars": len(question)})
         history = await _load_recent_history(conv_id)
         override_plan = json.loads(override_plan_json) if override_plan_json else None
+        await tracer.end_step(
+            "0_load_history",
+            details={
+                "history_turns": len(history),
+                "has_override_plan": override_plan is not None,
+            },
+        )
 
         result = await run_qa_pipeline(
             query=question,
@@ -219,17 +238,25 @@ async def process_question(
             override_plan=override_plan,
             selected_entity_ids=selected_entity_ids,
             clarification_choices=clarification_choices,
+            tracer=tracer,
         )
 
         if not result.get("success"):
             error_msg = result.get("error", "خطای ناشناخته")
             logger.error("Pipeline failed: %s", error_msg)
+            await tracer.fail_active_or_step(error_msg)
+            publish_task_progress(
+                dashboard_task_id,
+                tracer.to_dashboard_labels(final_status="failed"),
+            )
+            await flush_task_progress(dashboard_task_id)
             await QueryLogRepository.mark_error(task_id)
             await bot.send_message(chat_id, f"⚠️ خطا در پردازش سؤال: {error_msg}")
             raise RuntimeError(f"Pipeline error: {error_msg}")
 
         # Interactive Ambiguity Pause
         if result.get("needs_clarification") and result.get("ambiguous_groups"):
+            await tracer.start_step("6_send_clarification_ui")
             groups = result["ambiguous_groups"]
             first_group = groups[0]
             token = await _store_pending_clarification(
@@ -254,15 +281,29 @@ async def process_question(
                 parse_mode="HTML",
                 reply_markup=clarification_keyboard(token, first_group),
             )
+            await tracer.end_step(
+                "6_send_clarification_ui",
+                details={"mention": mention, "candidates": len(first_group.get("candidates") or [])},
+            )
+            publish_task_progress(
+                dashboard_task_id,
+                tracer.to_dashboard_labels(final_status="awaiting_clarification"),
+            )
+            await flush_task_progress(dashboard_task_id)
+
+            flow_summary = tracer.to_result_payload()
             logger.info("Awaiting interactive clarification task_id=%s token=%s", task_id, token)
             return {
                 "status": "clarification_needed",
                 "task_id": task_id,
+                "dashboard_task_id": dashboard_task_id,
                 "token": token,
+                "bottleneck": flow_summary.get("bottleneck"),
+                "timing_waterfall_ms": flow_summary.get("timing_waterfall_ms"),
+                "steps": flow_summary.get("steps"),
                 "plan": result["plan"],
             }
 
-        total_elapsed = result["total_elapsed_ms"]
         claims_kept = result.get("total_claims_kept", 0)
         fallback_count = result.get("fallback_count", 0)
         answer = (result.get("answer") or "").strip()
@@ -270,22 +311,22 @@ async def process_question(
         plan = result.get("plan", {})
         context_text = result.get("context_text", "")
 
+        await tracer.start_step("6_db_save_and_telegram")
+        t_deliv = time.monotonic()
+
         await ConversationRepository.add_system_message(
             conv_id,
             content=context_text or answer,
             meta={
                 "type": "retrieval_context",
                 "task_id": task_id,
+                "dashboard_task_id": dashboard_task_id,
                 "plan": plan,
                 "planner_diagnostics": result.get("step2_plan", {}).get("diagnostics", {}),
                 "resolved_entities": result.get("resolved_entities", []),
                 "total_claims_kept": claims_kept,
                 "fallback_count": fallback_count,
-                "total_elapsed_ms": total_elapsed,
-                "step1_elapsed_ms": result.get("step1_grounding", {}).get("elapsed_ms", 0),
-                "step2_elapsed_ms": result.get("step2_plan", {}).get("elapsed_ms", 0),
-                "step3_elapsed_ms": result.get("step3_execution", {}).get("elapsed_ms", 0),
-                "step5_elapsed_ms": result.get("step5_generation", {}).get("elapsed_ms", 0),
+                "flow_summary": tracer.to_result_payload(),
             },
         )
 
@@ -311,28 +352,70 @@ async def process_question(
         if sent:
             await QueryLogRepository.mark_done(task_id, sent.message_id)
 
+        await tracer.end_step(
+            "6_db_save_and_telegram",
+            elapsed_ms=round((time.monotonic() - t_deliv) * 1000.0, 2),
+            details={"telegram_chunks": len(chunks), "delivered": bool(sent)},
+        )
+
+        final_label = "completed_with_warnings" if generation_error else "completed"
+        publish_task_progress(
+            dashboard_task_id,
+            tracer.to_dashboard_labels(final_status=final_label),
+        )
+        await flush_task_progress(dashboard_task_id)
+
+        flow_summary = tracer.to_result_payload()
+        total_elapsed = flow_summary["total_elapsed_ms"]
+
         logger.info(
-            "Pipeline done task_id=%s mode=%s source=%s claims=%d elapsed=%.0fms",
+            "Pipeline done task_id=%s mode=%s source=%s claims=%d elapsed=%.0fms bottleneck=%s",
             task_id,
             plan.get("mode"),
             plan.get("planner_source"),
             claims_kept,
             total_elapsed,
+            (flow_summary.get("bottleneck") or {}).get("step"),
         )
 
         return {
-            "status": "completed",
+            "status": final_label,
             "task_id": task_id,
+            "dashboard_task_id": dashboard_task_id,
             "query": question,
             "mode": plan.get("mode"),
             "planner_source": plan.get("planner_source"),
             "total_claims_kept": claims_kept,
+            "fallback_count": fallback_count,
             "total_elapsed_ms": total_elapsed,
+            "bottleneck": flow_summary.get("bottleneck"),
+            "timing_waterfall_ms": flow_summary.get("timing_waterfall_ms"),
+            "steps": flow_summary.get("steps"),
+            "plan_summary": {
+                "rewritten_query": plan.get("rewritten_query"),
+                "is_followup": plan.get("is_followup"),
+                "sub_queries": [
+                    {
+                        "id": sq.get("sub_query_id"),
+                        "label": sq.get("label"),
+                        "target_entity_type": sq.get("target_entity_type"),
+                    }
+                    for sq in plan.get("sub_queries", [])
+                ],
+                "resolved_entities": result.get("resolved_entities", []),
+            },
+            "error": generation_error,
             "generation_error": generation_error,
         }
 
     except Exception as exc:
         logger.exception("process_question failed for chat_id=%s", chat_id)
+        await tracer.fail_active_or_step(repr(exc))
+        publish_task_progress(
+            dashboard_task_id,
+            tracer.to_dashboard_labels(final_status="failed"),
+        )
+        await flush_task_progress(dashboard_task_id)
         await QueryLogRepository.mark_error(task_id)
         await bot.send_message(
             chat_id,

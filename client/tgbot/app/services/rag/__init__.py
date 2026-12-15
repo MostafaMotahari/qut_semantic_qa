@@ -25,6 +25,7 @@ from .claim_executor import (
 from .context_builder import format_claim_context
 from .embed_client import DIBA_QUERY_PREFIX, EmbedClient
 from .engine import extract_resolved_entities, run_claim_rag, serialize_execution
+from .flow_tracer import PipelineTracer, StepRecord
 from .persian_norm import (
     fuzzy_ratio,
     normalize_digits_and_numbers,
@@ -72,6 +73,7 @@ __all__ = [
     "ExecutionResult",
     "GroundingResult",
     "PipelineConfig",
+    "PipelineTracer",
     "PlannerMode",
     "PlannerSource",
     "QueryMode",
@@ -80,6 +82,7 @@ __all__ = [
     "ResolvedEntityRef",
     "SentimentConstraint",
     "SourceMessageQuote",
+    "StepRecord",
     "SubQueryExecutionResult",
     "SubQuerySpec",
     "TopicIntent",

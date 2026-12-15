@@ -20,6 +20,8 @@ services:
       TASKIQ_DASHBOARD__API__TOKEN: ${TASKIQ_DASHBOARD_TOKEN:-changeme}
       # Tells the dashboard it lives under /taskiq/ so asset URLs are correct
       TASKIQ_DASHBOARD__API__ROOT_PATH: /taskiq
+      # Show live pipeline step, bottleneck, and planner mode columns directly in the task list
+      TASKIQ_DASHBOARD__COLUMNS__LABELS: '{"current_step":"Current Step","bottleneck":"Bottleneck","mode":"Mode"}'
     expose:
       - "8000"
     networks:

@@ -22,6 +22,7 @@ from app.core.config import settings
 from app.services.rag import (
     CatalogIndex,
     PipelineConfig,
+    PipelineTracer,
     QueryPlan,
     apply_clarification_selection,
     run_claim_rag,
@@ -284,6 +285,7 @@ async def run_qa_pipeline(
     chat_api_key: str | None = None,
     chat_model: str | None = None,
     system_prompt: str | None = None,
+    tracer: PipelineTracer | None = None,
 ) -> dict[str, Any]:
     """
     Execute the complete Claim-Graph + Query Planner QA pipeline:
@@ -317,15 +319,19 @@ async def run_qa_pipeline(
             override_plan=parsed_override,
             selected_entity_ids=selected_entity_ids,
             clarification_choices=clarification_choices,
+            tracer=tracer,
         )
 
         # Interactive disambiguation required -> return immediately for inline buttons
         if rag_res.get("needs_clarification"):
+            if tracer is not None:
+                await tracer.skip_step("5_answer_generation", "awaiting interactive clarification")
             return {
                 **rag_res,
                 "step5_generation": {"success": True, "answer": "", "elapsed_ms": 0},
                 "answer": "",
                 "generation_error": None,
+                "flow_summary": tracer.to_result_payload() if tracer is not None else {},
                 "total_elapsed_ms": round((time.time() - total_t0) * 1000, 2),
             }
 
@@ -341,16 +347,28 @@ async def run_qa_pipeline(
                     "این سؤال در حیطه اطلاعات آرشیو دانشجویی دانشگاه صنعتی قم (اساتید، دروس، قوانین آموزشی و امکانات دانشگاه) نیست. "
                     "اگر پرسشی درباره دانشگاه یا دروس دارید، خوشحال می‌شم کمک کنم!"
                 )
+            if tracer is not None:
+                await tracer.skip_step("5_answer_generation", "out_of_scope fast reply")
             return {
                 **rag_res,
                 "step5_generation": {"success": True, "answer": oos_msg, "model": "planner-gate", "elapsed_ms": 0},
                 "answer": oos_msg,
                 "generation_error": None,
+                "flow_summary": tracer.to_result_payload() if tracer is not None else {},
                 "total_elapsed_ms": round((time.time() - total_t0) * 1000, 2),
             }
 
         has_evidence = rag_res.get("total_claims_kept", 0) > 0 or rag_res.get("fallback_count", 0) > 0
         if has_evidence and rag_res.get("context_text"):
+            if tracer is not None:
+                await tracer.start_step(
+                    "5_answer_generation",
+                    {
+                        "chat_url": settings.chat_url,
+                        "chat_model": chat_model or settings.chat_model,
+                        "context_chars": len(rag_res["context_text"]),
+                    },
+                )
             step5 = await generate_answer(
                 session,
                 query,
@@ -360,12 +378,26 @@ async def run_qa_pipeline(
                 model_name=chat_model,
                 system_prompt=system_prompt,
             )
+            if tracer is not None:
+                await tracer.end_step(
+                    "5_answer_generation",
+                    status="done" if step5.get("success") else "failed",
+                    elapsed_ms=step5.get("elapsed_ms"),
+                    details={
+                        "model": step5.get("model", chat_model or settings.chat_model),
+                        "answer_chars": len(step5.get("answer") or ""),
+                        "success": step5.get("success", False),
+                        "error": step5.get("error"),
+                    },
+                )
             if not step5["success"]:
                 step5["answer"] = (
                     "اطلاعات مرتبط در آرشیو پیدا شد، اما در ارتباط با مدل تولید پاسخ مشکلی پیش آمد. "
                     "لطفاً لحظاتی دیگر دوباره تلاش کنید."
                 )
         else:
+            if tracer is not None:
+                await tracer.skip_step("5_answer_generation", "no claims or fallback evidence found")
             step5 = {
                 "success": True,
                 "answer": "متأسفانه اطلاعات مفیدی درباره این موضوع در آرشیو گفتگوهای دانشجویی پیدا نشد.",
@@ -378,5 +410,6 @@ async def run_qa_pipeline(
         "step5_generation": step5,
         "answer": step5.get("answer", ""),
         "generation_error": step5.get("error") if not step5.get("success") else None,
+        "flow_summary": tracer.to_result_payload() if tracer is not None else {},
         "total_elapsed_ms": round((time.time() - total_t0) * 1000, 2),
     }

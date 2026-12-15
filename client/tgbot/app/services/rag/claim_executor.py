@@ -23,6 +23,7 @@ import aiohttp
 
 from .catalog_linker import CatalogIndex
 from .embed_client import EmbedClient
+from .flow_tracer import PipelineTracer
 from .persian_norm import normalize_lookup_key, significant_tokens
 from .planner_schemas import PipelineConfig, QueryPlan, RecencyMode, SubQuerySpec
 
@@ -1212,20 +1213,27 @@ async def execute_query_plan(
     *,
     embed_client: EmbedClient | None = None,
     base_query_vector: list[float] | None = None,
+    tracer: PipelineTracer | None = None,
 ) -> ExecutionResult:
     """Execute all `SubQuerySpec`s in a `QueryPlan` concurrently, hydrate quotes, and optionally verify."""
     t0 = time.monotonic()
     if plan.mode in ("out_of_scope", "clarification_needed") or not plan.sub_queries:
         return ExecutionResult(elapsed_ms=round((time.monotonic() - t0) * 1000, 2))
 
-    # Batch-embed each sub-query's declarative semantic_query
+    # Step 3a: Batch-embed sub-query semantic queries (reusing base_query_vector when unchanged)
+    if tracer is not None:
+        await tracer.start_step("3a_subquery_embed", {"sub_queries": len(plan.sub_queries)})
+
     subquery_vecs: list[list[float]] = [[] for _ in plan.sub_queries]
+    reused_count = 0
+    embedded_count = 0
     if embed_client is not None:
         to_embed_idx: list[int] = []
         to_embed_texts: list[str] = []
         for idx, sq in enumerate(plan.sub_queries):
             if base_query_vector and sq.semantic_query == plan.rewritten_query:
                 subquery_vecs[idx] = base_query_vector
+                reused_count += 1
             else:
                 to_embed_idx.append(idx)
                 to_embed_texts.append(sq.semantic_query)
@@ -1234,24 +1242,60 @@ async def execute_query_plan(
                 vecs = await embed_client.embed_texts(to_embed_texts, is_query=True)
                 for idx, v in zip(to_embed_idx, vecs):
                     subquery_vecs[idx] = v
+                embedded_count = len(vecs)
             except Exception:
                 for idx in to_embed_idx:
                     subquery_vecs[idx] = base_query_vector or []
     elif base_query_vector:
         subquery_vecs = [base_query_vector for _ in plan.sub_queries]
+        reused_count = len(plan.sub_queries)
 
+    if tracer is not None:
+        if embedded_count == 0 and reused_count == len(plan.sub_queries):
+            await tracer.skip_step(
+                "3a_subquery_embed",
+                "reused base query vector",
+                {"reused": reused_count},
+            )
+        else:
+            await tracer.end_step(
+                "3a_subquery_embed",
+                details={"embedded": embedded_count, "reused": reused_count},
+            )
+
+    # Step 3b: Graph / Vector / Discovery SQL & composite reranking
     now = datetime.now(timezone.utc)
     is_discovery = plan.mode in ("entity_discovery", "multi_hop_discovery")
+    if tracer is not None:
+        await tracer.start_step(
+            "3b_claim_graph_sql",
+            {"sub_queries": len(plan.sub_queries), "is_discovery": is_discovery},
+        )
 
-    async def _run_sq(sq: SubQuerySpec, vec: list[float]) -> SubQueryExecutionResult:
+    async def _run_sq(sq: SubQuerySpec, vec: list[float]) -> tuple[SubQueryExecutionResult, float]:
+        t_sq = time.monotonic()
         vec_str = _fmt_vector(vec) if vec else None
         if is_discovery or sq.target_entity_type:
-            return await _execute_discovery_subquery(conn, sq, catalog, config, vec_str, now)
-        return await _execute_standard_subquery(conn, sq, catalog, vec_str, now)
+            res = await _execute_discovery_subquery(conn, sq, catalog, config, vec_str, now)
+        else:
+            res = await _execute_standard_subquery(conn, sq, catalog, vec_str, now)
+        return res, round((time.monotonic() - t_sq) * 1000.0, 2)
 
-    results = await asyncio.gather(
+    paired_results = await asyncio.gather(
         *[_run_sq(sq, vec) for sq, vec in zip(plan.sub_queries, subquery_vecs)]
     )
+    results = [item[0] for item in paired_results]
+    sq_timings = [
+        {
+            "id": res.sub_query_id,
+            "mode": res.mode,
+            "rung": res.rung_used,
+            "claims": len(res.claims),
+            "discovered": len(res.discovered_candidates),
+            "ms": sq_ms,
+        }
+        for res, sq_ms in paired_results
+    ]
 
     all_claims: list[ExecutedClaim] = []
     for res in results:
@@ -1259,9 +1303,28 @@ async def execute_query_plan(
         for cand in res.discovered_candidates:
             all_claims.extend(cand.claims)
 
+    if tracer is not None:
+        await tracer.end_step(
+            "3b_claim_graph_sql",
+            details={"candidates_found": len(all_claims), "subqueries": sq_timings},
+        )
+
+    # Step 3c: Optional borderline decider pruning via llm-proxy
     decider_checked = 0
     decider_pruned = 0
-    if config.use_decider_on_borderline and all_claims:
+    borderline_cnt = sum(
+        1 for c in all_claims if c.cooccurrence_rung >= 2 or c.entity_confidence < 0.75
+    )
+    if config.use_decider_on_borderline and all_claims and borderline_cnt > 0:
+        if tracer is not None:
+            await tracer.start_step(
+                "3c_borderline_decider",
+                {
+                    "borderline_claims": borderline_cnt,
+                    "decider_url": config.decider_url,
+                    "decider_model": config.decider_model,
+                },
+            )
         kept_claims, decider_checked, decider_pruned = await _verify_borderline_with_decider(
             session, plan.rewritten_query, all_claims, config
         )
@@ -1272,6 +1335,22 @@ async def execute_query_plan(
                 cand.claims = [c for c in cand.claims if c.claim_id in kept_ids]
             res.discovered_candidates = [c for c in res.discovered_candidates if c.claims]
         all_claims = kept_claims
+        if tracer is not None:
+            await tracer.end_step(
+                "3c_borderline_decider",
+                details={"checked": decider_checked, "pruned": decider_pruned},
+            )
+    elif tracer is not None:
+        reason = (
+            "disabled"
+            if not config.use_decider_on_borderline
+            else ("no claims" if not all_claims else "all claims Rung 1 high-confidence")
+        )
+        await tracer.skip_step("3c_borderline_decider", reason)
+
+    # Step 3d: Hydrate verbatim student quotes (+ fallback raw search if empty)
+    if tracer is not None:
+        await tracer.start_step("3d_quote_hydration", {"claims_to_hydrate": len(all_claims)})
 
     await _hydrate_source_messages(conn, all_claims, max_quotes_per_claim=2)
 
@@ -1280,6 +1359,16 @@ async def execute_query_plan(
         vec_str = _fmt_vector(base_query_vector) if base_query_vector else None
         fallback_threads = await _fallback_raw_message_search(
             conn, plan.rewritten_query, vec_str, plan.unmatched_entity_mentions
+        )
+
+    if tracer is not None:
+        await tracer.end_step(
+            "3d_quote_hydration",
+            details={
+                "claims_hydrated": len(all_claims),
+                "quotes_attached": sum(len(c.source_quotes) for c in all_claims),
+                "fallback_threads": len(fallback_threads),
+            },
         )
 
     return ExecutionResult(

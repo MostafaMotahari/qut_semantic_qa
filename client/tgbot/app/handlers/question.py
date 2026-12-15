@@ -70,7 +70,7 @@ async def receive_question(message: Message, state: FSMContext, db_user: TgBotUs
         task_id=task_id,
     )
 
-    await process_question.kiq(
+    await process_question.kicker().with_task_id(task_id).kiq(
         chat_id=message.chat.id,
         question=question,
         task_id=task_id,
