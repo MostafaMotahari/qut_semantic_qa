@@ -1,11 +1,13 @@
 """
-Protocol adapter for `/v1/systemone` requests inside `llm-proxy`.
+Protocol adapter for decider endpoints (`/v1/systemone` and `/v1beta/decisions`) inside `llm-proxy`.
 
-Allows clients to call `POST /v1/systemone` uniformly while `llm-proxy` routes
-with multi-key pooling, HTTP proxy rotation, and `ProxyLog` auditing to any backend:
-  1. Native Mizan `/v1/systemone` (local or remote llama.cpp server)
-  2. OpenAI Chat Completions (`/v1/chat/completions`) — Gemini, OpenRouter (including Jev), vLLM, Groq, etc.
-  3. OpenJev native (`/api/openjev/decide`)
+Allows clients to call `POST /v1/systemone` OR Google's Decisions API (`POST /v1beta/decisions`)
+uniformly while `llm-proxy` routes with multi-key pooling, HTTP proxy rotation, and `ProxyLog`
+auditing to any configured backend:
+  1. Google Gemini Decisions API (`gemini-decision-1` / `gemini-decision-2` -> `/v1beta/decisions`)
+  2. Native Mizan `/v1/systemone` (local or remote llama.cpp server)
+  3. OpenAI Chat Completions (`/v1/chat/completions`) — Gemini, OpenRouter (including Jev), vLLM, Groq, etc.
+  4. OpenJev native (`/api/openjev/decide`)
 """
 
 from __future__ import annotations
@@ -15,7 +17,7 @@ import json
 import re
 from typing import Any, Literal
 
-UpstreamDeciderMode = Literal["native_systemone", "openjev", "chat_completions"]
+UpstreamDeciderMode = Literal["native_systemone", "openjev", "gemini_decisions", "chat_completions"]
 
 CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*\n?(.*?)\n?```$", re.DOTALL | re.IGNORECASE)
 
@@ -31,15 +33,34 @@ def _build_url(base_url: str, endpoint: str) -> str:
     return f"{base}{ep}"
 
 
+def _build_decisions_url(base_url: str) -> str:
+    """Resolve Google `/v1beta/decisions` URL even if `base_url` ends with `/v1beta/openai` or `/v1`."""
+    base = (base_url or "https://generativelanguage.googleapis.com").strip().rstrip("/")
+    if base.endswith("/decisions"):
+        return base
+    if base.endswith("/openai"):
+        base = base[: -len("/openai")].rstrip("/")
+    if base.endswith("/v1beta"):
+        return f"{base}/decisions"
+    if base.endswith("/v1"):
+        if "googleapis.com" in base.lower():
+            return f"{base[:-3]}/v1beta/decisions"
+        return f"{base}beta/decisions"
+    return f"{base}/v1beta/decisions"
+
+
 def detect_systemone_upstream_mode(section: Any) -> UpstreamDeciderMode:
     """
     Inspect `ProviderSection` (`base_url`, `model`, `name`) to pick the upstream wire format.
-    Note: OpenRouter (`openrouter.ai`) uses OpenAI `chat_completions` even for `jev` models.
+    Note: OpenRouter (`openrouter.ai`) uses OpenAI `chat_completions` even for `jev` models,
+    whereas Google `gemini-decision-1` / `gemini-decision-2` uses `/v1beta/decisions`.
     """
     base = (getattr(section, "base_url", "") or "").lower()
     model = (getattr(section, "model", "") or "").lower()
     name = (getattr(section, "name", "") or "").lower()
 
+    if "/decisions" in base or "gemini-decision" in model or "gemini-decision" in name:
+        return "gemini_decisions"
     if "openjev" in base or "jev-ai.net" in base:
         return "openjev"
     if "/systemone" in base or "mizan" in model or "mizan" in name:
@@ -74,8 +95,14 @@ def _strip_json_fences(raw_text: str) -> dict[str, Any]:
     return parsed
 
 
+def _extract_raw_input(body: dict[str, Any]) -> Any:
+    if "input" in body and body["input"] is not None:
+        return body["input"]
+    return body.get("state") or ""
+
+
 def _build_chat_messages(body: dict[str, Any]) -> list[dict[str, str]]:
-    state_text = _format_state_text(body.get("state") or "")
+    state_text = _format_state_text(_extract_raw_input(body))
     questions = body.get("questions") or {}
 
     q_descriptions: list[str] = []
@@ -85,7 +112,11 @@ def _build_chat_messages(body: dict[str, Any]) -> list[dict[str, str]]:
         q_type = str(q_spec.get("type") or "choice").lower()
         instr = str(q_spec.get("instructions") or "").strip()
         criteria = q_spec.get("criteria")
-        if isinstance(criteria, dict):
+        if q_type == "noul":
+            q_descriptions.append(
+                f'- Question `{q_name}` (type="noul", yes/no probability in [0.0, 1.0]): {instr}'
+            )
+        elif isinstance(criteria, dict):
             crit_str = json.dumps(criteria, ensure_ascii=False)
             q_descriptions.append(
                 f'- Question `{q_name}` (type="choice"): {instr}\n'
@@ -106,8 +137,10 @@ def _build_chat_messages(body: dict[str, Any]) -> list[dict[str, str]]:
         "Evaluate the given state against each question and its exact criteria.\n"
         "Return ONLY valid JSON of the form:\n"
         '{"answers": {"<question_name>": {"choice": "<exact allowed key or null>", '
-        '"score": <number or null>, "confidence": <float 0.0..1.0>, "reason": "<brief explanation>"}}}\n'
-        "For `choice` questions, `choice` MUST be one of the exact allowed keys."
+        '"noul": <float 0.0..1.0 or null>, "score": <number or null>, '
+        '"confidence": <float 0.0..1.0>, "reason": "<brief explanation>"}}}\n'
+        "For `choice` questions, `choice` MUST be one of the exact allowed keys. "
+        "For `noul` questions, set `noul` to P(yes) in [0.0, 1.0] and `choice` to \"yes\" or \"no\"."
     )
     user_prompt = (
         f"### State\n{state_text}\n\n"
@@ -119,18 +152,65 @@ def _build_chat_messages(body: dict[str, Any]) -> list[dict[str, str]]:
     ]
 
 
+def _prepare_gemini_decisions_questions(questions: Any) -> dict[str, Any]:
+    if not isinstance(questions, dict):
+        return {}
+    out: dict[str, Any] = {}
+    for q_name, q_spec in questions.items():
+        if not isinstance(q_spec, dict):
+            continue
+        spec_copy = copy.deepcopy(q_spec)
+        q_type = str(spec_copy.get("type") or "choice").lower()
+        # Normalize non-standard "options" key into "criteria" if present
+        if "options" in spec_copy and "criteria" not in spec_copy:
+            opts = spec_copy.pop("options")
+            if isinstance(opts, list):
+                spec_copy["criteria"] = {str(o): str(o) for o in opts}
+            elif isinstance(opts, dict):
+                spec_copy["criteria"] = opts
+        if q_type == "choice" and not isinstance(spec_copy.get("criteria"), dict):
+            spec_copy["type"] = "noul"
+            spec_copy.pop("criteria", None)
+        out[str(q_name)] = spec_copy
+    return out
+
+
 def prepare_upstream_systemone_request(
     section: Any,
     body: dict[str, Any],
+    *,
+    incoming_endpoint: str = "/v1/systemone",
 ) -> tuple[UpstreamDeciderMode, str, dict[str, Any]]:
-    """Translate incoming `/v1/systemone` payload into the target section's upstream format."""
+    """Translate incoming `/v1/systemone` or `/v1beta/decisions` payload into target section's format."""
     mode = detect_systemone_upstream_mode(section)
     resolved_model = str(getattr(section, "model", "") or "").strip()
     base_url = str(getattr(section, "base_url", "") or "").strip()
+    raw_input = _extract_raw_input(body)
+
+    if mode == "gemini_decisions":
+        target_url = _build_decisions_url(base_url)
+        formatted_input: Any = (
+            raw_input if isinstance(raw_input, (str, list)) else _format_state_text(raw_input)
+        )
+        forward_body = {
+            "model": resolved_model or "gemini-decision-1",
+            "input": formatted_input,
+            "questions": _prepare_gemini_decisions_questions(body.get("questions")),
+        }
+        return mode, target_url, forward_body
 
     if mode == "native_systemone":
         target_url = _build_url(base_url, "/v1/systemone")
         forward_body = copy.deepcopy(body)
+        if "state" not in forward_body or forward_body["state"] is None:
+            forward_body["state"] = raw_input
+        forward_body.pop("input", None)
+        # Mizan expects "choice" with criteria rather than Gemini-native "noul"
+        if isinstance(forward_body.get("questions"), dict):
+            for q_spec in forward_body["questions"].values():
+                if isinstance(q_spec, dict) and str(q_spec.get("type") or "").lower() == "noul":
+                    q_spec["type"] = "choice"
+                    q_spec.setdefault("criteria", {"yes": "Yes / True", "no": "No / False"})
         if resolved_model:
             forward_body["model"] = resolved_model
         return mode, target_url, forward_body
@@ -152,7 +232,7 @@ def prepare_upstream_systemone_request(
 
         forward_body = {
             "type": "score" if q_type == "score" else "choice",
-            "state": _format_state_text(body.get("state") or ""),
+            "state": _format_state_text(raw_input),
             "question": str(q_spec.get("instructions") or ""),
             "options": options,
         }
@@ -190,6 +270,25 @@ def _normalize_single_answer(
         conf_val = max(0.0, min(1.0, float(conf))) if conf is not None else 0.9
     except (TypeError, ValueError):
         conf_val = 0.9
+
+    if q_type == "noul":
+        noul_raw = raw_ans.get("noul")
+        if noul_raw is not None:
+            try:
+                p_yes = max(0.0, min(1.0, float(noul_raw)))
+            except (TypeError, ValueError):
+                p_yes = 0.5
+        else:
+            raw_choice = str(raw_ans.get("choice") or "").strip().lower()
+            p_yes = conf_val if raw_choice in ("yes", "true", "1", "بله", "relevant") else (1.0 - conf_val)
+        c_val = round(max(p_yes, 1.0 - p_yes), 4)
+        return {
+            "noul": round(p_yes, 4),
+            "choice": "yes" if p_yes >= 0.5 else "no",
+            "confidence": c_val,
+            "probabilities": {"yes": round(p_yes, 4), "no": round(1.0 - p_yes, 4)},
+            "reason": str(raw_ans.get("reason") or ""),
+        }
 
     if q_type == "choice" and isinstance(criteria, dict) and criteria:
         keys = [str(k) for k in criteria.keys()]
@@ -236,8 +335,55 @@ def normalize_upstream_systemone_response(
     mode: UpstreamDeciderMode,
     orig_body: dict[str, Any],
     resp_json: Any,
+    *,
+    incoming_endpoint: str = "/v1/systemone",
 ) -> tuple[dict[str, Any], int | None, int | None]:
-    """Normalize upstream Mizan / OpenJev / Chat Completions output back to SystemOne JSON."""
+    """Normalize upstream Gemini Decisions / Mizan / OpenJev / Chat Completions output."""
+    if mode == "gemini_decisions":
+        if not isinstance(resp_json, dict):
+            return {"answers": {}}, None, None
+        usage = resp_json.get("usage") or resp_json.get("usageMetadata") or {}
+        prompt_t = None
+        comp_t = None
+        if isinstance(usage, dict):
+            prompt_t = (
+                usage.get("total_input_tokens")
+                or usage.get("initial_input_tokens")
+                or usage.get("promptTokenCount")
+            )
+            comp_t = usage.get("total_output_tokens", usage.get("candidatesTokenCount", 0))
+
+        raw_ans_map = resp_json.get("answers")
+        if not isinstance(raw_ans_map, dict):
+            return resp_json, prompt_t, comp_t
+
+        normalized_answers: dict[str, Any] = {}
+        for q_name, ans in raw_ans_map.items():
+            if not isinstance(ans, dict):
+                normalized_answers[q_name] = ans
+                continue
+            item = dict(ans)
+            if "noul" in item and "choice" not in item:
+                try:
+                    p_yes = max(0.0, min(1.0, float(item["noul"])))
+                except (TypeError, ValueError):
+                    p_yes = 0.5
+                if incoming_endpoint != "/v1beta/decisions":
+                    item["choice"] = "yes" if p_yes >= 0.5 else "no"
+                    item["probabilities"] = {"yes": round(p_yes, 4), "no": round(1.0 - p_yes, 4)}
+                if "confidence" not in item:
+                    item["confidence"] = round(max(p_yes, 1.0 - p_yes), 4)
+            elif isinstance(item.get("probabilities"), dict) and "confidence" not in item and item["probabilities"]:
+                try:
+                    item["confidence"] = round(max(float(v) for v in item["probabilities"].values()), 4)
+                except (TypeError, ValueError):
+                    pass
+            normalized_answers[q_name] = item
+
+        out = dict(resp_json)
+        out["answers"] = normalized_answers
+        return out, prompt_t, comp_t
+
     if mode == "native_systemone":
         if isinstance(resp_json, dict):
             return resp_json, None, None

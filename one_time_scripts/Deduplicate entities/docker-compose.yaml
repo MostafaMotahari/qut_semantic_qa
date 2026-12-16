@@ -1,0 +1,36 @@
+services:
+
+  # ── Database-Wide ConversationEntity Deduplicator ──────────────────────────
+  # Connects over external `infra` network:
+  #   - postgres:5432   (datasets DB)
+  #   - llm-proxy:8000  (/v1/chat/completions, /v1/systemone, /v1beta/decisions)
+
+  entity-deduplicator:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: entity-deduplicator
+    restart: "no"
+    environment:
+      DATABASE_URL: "${DATABASE_URL:-postgresql://postgres:postgres@postgres:5432/datasets}"
+      LLM_URL: "${LLM_URL:-http://llm-proxy:8000/v1/chat/completions}"
+      LLM_MODEL: "${LLM_MODEL:-gemini-2.5-flash}"
+      LLM_API_KEY: "${LLM_API_KEY:-}"
+      DECIDER_URL: "${DECIDER_URL:-http://llm-proxy:8000/v1/systemone}"
+      DECIDER_MODEL: "${DECIDER_MODEL:-general}"
+      DECIDER_API_KEY: "${DECIDER_API_KEY:-}"
+      DECIDER_QUESTION_TYPE: "${DECIDER_QUESTION_TYPE:-choice}"
+      MIN_CONFIDENCE: "${MIN_CONFIDENCE:-0.90}"
+      FUZZY_THRESHOLD: "${FUZZY_THRESHOLD:-84.0}"
+      EMBED_THRESHOLD: "${EMBED_THRESHOLD:-0.88}"
+      CATALOG_CACHE_JSON: "${CATALOG_CACHE_JSON:-/app/runs/entities_vectors.json}"
+      RUNS_DIR: "/app/runs"
+    volumes:
+      - ./runs:/app/runs
+    networks:
+      - infra
+
+networks:
+  infra:
+    external: true
+    name: infra

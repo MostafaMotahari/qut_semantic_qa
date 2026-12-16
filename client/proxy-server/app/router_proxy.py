@@ -46,10 +46,22 @@ async def embeddings(request: Request) -> Response:
 @router.post("/systemone")
 @router.post("/v1/systemone")
 async def systemone(request: Request) -> Response:
-    """Route SystemOne choice/score decider requests to Mizan, Gemini, OpenRouter, or OpenJev."""
+    """Route SystemOne choice/score decider requests to Gemini Decision, Mizan, OpenRouter, or OpenJev."""
     body: dict[str, Any] = await request.json()
     return await handle_proxy_request(
         endpoint="/v1/systemone",
+        body=body,
+    )
+
+
+@router.post("/decisions")
+@router.post("/v1/decisions")
+@router.post("/v1beta/decisions")
+async def gemini_decisions(request: Request) -> Response:
+    """Route Google Decisions API (`gemini-decision-1` / `gemini-decision-2`) or translate cleanly."""
+    body: dict[str, Any] = await request.json()
+    return await handle_proxy_request(
+        endpoint="/v1beta/decisions",
         body=body,
     )
 

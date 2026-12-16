@@ -152,7 +152,16 @@ def estimate_request_tokens(body: dict[str, Any]) -> int:
             total += estimate_text_tokens(json.dumps(rf.get("json_schema") or {}, ensure_ascii=False))
         return total
     if "input" in body:
-        return 8 + estimate_text_tokens(json.dumps(body["input"], ensure_ascii=False))
+        toks = 8 + estimate_text_tokens(json.dumps(body["input"], ensure_ascii=False))
+        if "questions" in body:
+            toks += estimate_text_tokens(json.dumps(body["questions"], ensure_ascii=False))
+        return toks
+    if "state" in body and "questions" in body:
+        return (
+            12
+            + estimate_text_tokens(json.dumps(body["state"], ensure_ascii=False))
+            + estimate_text_tokens(json.dumps(body["questions"], ensure_ascii=False))
+        )
     if "prompt" in body:
         return 8 + estimate_text_tokens(str(body["prompt"]))
     return 16 + estimate_text_tokens(json.dumps(body, ensure_ascii=False))

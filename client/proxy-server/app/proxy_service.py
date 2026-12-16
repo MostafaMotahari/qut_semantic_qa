@@ -304,7 +304,8 @@ async def handle_proxy_request(
     """Core proxy dispatch with multi-key TPM pacing, sticky/balanced HTTP proxies, and Tortoise logging."""
     request_id = uuid.uuid4()
     requested_model: str | None = body.get("model")
-    is_stream: bool = bool(body.get("stream", False)) and endpoint != "/v1/systemone"
+    is_decider_endpoint = endpoint in ("/v1/systemone", "/v1beta/decisions")
+    is_stream: bool = bool(body.get("stream", False)) and not is_decider_endpoint
     estimated_tokens = estimate_request_tokens(body)
 
     sections = await resolve_candidate_sections(requested_model)
@@ -379,8 +380,10 @@ async def handle_proxy_request(
         resolved_model = section.model
         sysone_mode: UpstreamDeciderMode | None = None
 
-        if endpoint == "/v1/systemone":
-            sysone_mode, target_url, forward_body = prepare_upstream_systemone_request(section, body)
+        if is_decider_endpoint:
+            sysone_mode, target_url, forward_body = prepare_upstream_systemone_request(
+                section, body, incoming_endpoint=endpoint
+            )
         else:
             target_url = build_upstream_url(section.base_url, endpoint)
             forward_body = copy.deepcopy(body)
@@ -391,7 +394,10 @@ async def handle_proxy_request(
             "Accept": "application/json" if not is_stream else "text/event-stream",
         }
         if slot.api_key:
-            headers["Authorization"] = f"Bearer {slot.api_key}"
+            if sysone_mode == "gemini_decisions" and not slot.api_key.startswith("ya29."):
+                headers["x-goog-api-key"] = slot.api_key
+            else:
+                headers["Authorization"] = f"Bearer {slot.api_key}"
 
         timeout_sec = float(section.timeout_seconds or settings.DEFAULT_TIMEOUT)
         max_proxy_hops = min(len(slot.proxy_urls), 3) if slot.proxy_urls else 1
@@ -550,10 +556,13 @@ async def handle_proxy_request(
                                 resp_json = None
 
                             out_bytes = resp.content
-                            if endpoint == "/v1/systemone" and sysone_mode is not None:
+                            if is_decider_endpoint and sysone_mode is not None:
                                 try:
                                     resp_json, prompt_tokens, comp_tokens = normalize_upstream_systemone_response(
-                                        sysone_mode, body, resp_json
+                                        sysone_mode,
+                                        body,
+                                        resp_json,
+                                        incoming_endpoint=endpoint,
                                     )
                                     out_bytes = json.dumps(resp_json, ensure_ascii=False).encode("utf-8")
                                 except Exception as parse_exc:

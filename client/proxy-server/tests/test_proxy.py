@@ -578,10 +578,31 @@ class TestSystemOneProxyAdapter(unittest.IsolatedAsyncioTestCase):
             base_url="https://jev-ai.net/api/openjev/decide",
             model="jev",
         )
+        g_dec1 = SimpleNamespace(
+            name="google-decision-1",
+            base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+            model="gemini-decision-1",
+        )
         self.assertEqual(detect_systemone_upstream_mode(mizan_sec), "native_systemone")
         self.assertEqual(detect_systemone_upstream_mode(gemini_sec), "chat_completions")
         self.assertEqual(detect_systemone_upstream_mode(openrouter_jev), "chat_completions")
         self.assertEqual(detect_systemone_upstream_mode(openjev_sec), "openjev")
+        self.assertEqual(detect_systemone_upstream_mode(g_dec1), "gemini_decisions")
+
+        from app.systemone_adapter import _build_decisions_url
+
+        self.assertEqual(
+            _build_decisions_url("https://generativelanguage.googleapis.com"),
+            "https://generativelanguage.googleapis.com/v1beta/decisions",
+        )
+        self.assertEqual(
+            _build_decisions_url("https://generativelanguage.googleapis.com/v1beta/openai"),
+            "https://generativelanguage.googleapis.com/v1beta/decisions",
+        )
+        self.assertEqual(
+            _build_decisions_url("https://generativelanguage.googleapis.com/v1"),
+            "https://generativelanguage.googleapis.com/v1beta/decisions",
+        )
 
     async def test_handle_systemone_routes_to_gemini_or_openrouter_chat(self):
         import json
@@ -663,6 +684,119 @@ class TestSystemOneProxyAdapter(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(logs), 1)
         self.assertEqual(logs[0].endpoint, "/v1/systemone")
         self.assertEqual(logs[0].tokens_prompt, 110)
+
+        await key_pool.reset_cooldowns()
+        key_pool._states.clear()
+        key_pool._rr_counter = 0
+        await Tortoise.close_connections()
+
+    async def test_gemini_decision_1_via_systemone_and_decisions_api(self):
+        import json
+        from unittest.mock import patch
+        import httpx
+        from tortoise import Tortoise
+        from app.models import ProviderSection, ProxyLog
+        from app.proxy_service import handle_proxy_request, key_pool
+
+        await Tortoise.init(
+            db_url="sqlite://:memory:",
+            modules={"models": ["app.models"]},
+        )
+        await Tortoise.generate_schemas()
+        await key_pool.reset_cooldowns()
+
+        sec = await ProviderSection.create(
+            name="google-gemini-decision-1",
+            base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+            api_key="AIzaSyFakeKey1",
+            model="gemini-decision-1",
+            is_active=True,
+        )
+
+        captured_calls = []
+
+        class _FakeDecisionsClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
+
+            async def post(self, url, json=None, headers=None):
+                captured_calls.append({"url": url, "body": json, "headers": dict(headers or {})})
+                return httpx.Response(
+                    200,
+                    json={
+                        "answers": {
+                            "same_entity": {
+                                "noul": 0.96,
+                                "confidence": 0.96,
+                            },
+                            "relevance": {
+                                "choice": "yes",
+                                "probabilities": {"yes": 0.94, "no": 0.06},
+                                "confidence": 0.94,
+                            },
+                        },
+                        "usage": {
+                            "total_input_tokens": 58,
+                            "initial_input_tokens": 58,
+                            "total_output_tokens": 0,
+                        },
+                    },
+                )
+
+        sysone_req = {
+            "model": "gemini-decision-1",
+            "state": {"a": "خانم فرنام", "b": "دکتر فرنام"},
+            "questions": {
+                "same_entity": {
+                    "type": "noul",
+                    "instructions": "Do both entries refer to the exact same person?",
+                },
+                "relevance": {
+                    "type": "choice",
+                    "instructions": "Should these entities be merged?",
+                    "criteria": {"yes": "Merge", "no": "Separate"},
+                },
+            },
+        }
+
+        native_req = {
+            "model": "gemini-decision-1",
+            "input": "Entity A: خانم فرنام | Entity B: دکتر فرنام",
+            "questions": sysone_req["questions"],
+        }
+
+        with patch("app.proxy_service.httpx.AsyncClient", _FakeDecisionsClient):
+            resp_sys = await handle_proxy_request("/v1/systemone", sysone_req)
+            self.assertEqual(resp_sys.status_code, 200)
+            self.assertEqual(
+                captured_calls[0]["url"],
+                "https://generativelanguage.googleapis.com/v1beta/decisions",
+            )
+            self.assertEqual(captured_calls[0]["headers"].get("x-goog-api-key"), "AIzaSyFakeKey1")
+            self.assertNotIn("Authorization", captured_calls[0]["headers"])
+            self.assertIn("input", captured_calls[0]["body"])
+            self.assertNotIn("state", captured_calls[0]["body"])
+
+            data_sys = json.loads(resp_sys.body.decode("utf-8"))
+            self.assertAlmostEqual(data_sys["answers"]["same_entity"]["noul"], 0.96)
+            self.assertEqual(data_sys["answers"]["same_entity"]["choice"], "yes")
+            self.assertEqual(data_sys["answers"]["relevance"]["choice"], "yes")
+
+            resp_nat = await handle_proxy_request("/v1beta/decisions", native_req)
+            self.assertEqual(resp_nat.status_code, 200)
+            self.assertEqual(captured_calls[1]["body"]["input"], native_req["input"])
+
+        logs = await ProxyLog.filter(section_id=sec.id).order_by("id")
+        self.assertEqual(len(logs), 2)
+        self.assertEqual(logs[0].tokens_prompt, 58)
+        self.assertEqual(logs[0].tokens_completion, 0)
+        self.assertEqual(logs[1].endpoint, "/v1beta/decisions")
 
         await key_pool.reset_cooldowns()
         key_pool._states.clear()
