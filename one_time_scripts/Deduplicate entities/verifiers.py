@@ -230,6 +230,20 @@ class LLMClusterVerifier:
         self.headers = _build_headers(api_key)
         self.timeout = aiohttp.ClientTimeout(total=timeout_sec)
         self.semaphore = asyncio.Semaphore(max(1, concurrency))
+        self.calls = 0
+        self.succeeded = 0
+        self.errors = 0
+        self.not_found_count = 0
+        self.error_samples: list[str] = []
+
+    def _record_error(self, msg: str, *, is_404: bool = False) -> None:
+        self.errors += 1
+        if is_404:
+            self.not_found_count += 1
+        if len(self.error_samples) < 5:
+            self.error_samples.append(msg)
+        if self.errors <= 3:
+            print(f"[ERROR][LLMClusterVerifier] {msg}", flush=True)
 
     async def verify_block(
         self,
@@ -237,12 +251,26 @@ class LLMClusterVerifier:
         *,
         block_reasons: list[str],
     ) -> list[tuple[list[EntityNode], float, str]]:
+        """Backward-compatible wrapper returning only verified sub-clusters."""
+        results, _failed = await self.verify_block_with_status(
+            block_nodes, block_reasons=block_reasons
+        )
+        return results
+
+    async def verify_block_with_status(
+        self,
+        block_nodes: list[EntityNode],
+        *,
+        block_reasons: list[str],
+    ) -> tuple[list[tuple[list[EntityNode], float, str]], bool]:
         """
-        Evaluate one candidate block of `EntityNode`s and return verified sub-clusters:
-        `[(sub_nodes, confidence, reason), ...]`.
+        Evaluate one candidate block of `EntityNode`s and return:
+        `(verified_sub_clusters, request_failed)`.
+        Distinguishing transport/HTTP failure from intentional `merge_groups=[]` allows
+        clean fallback to `DeciderPruner` instead of silently marking blocks `keep_separate`.
         """
         if len(block_nodes) < 2:
-            return []
+            return [], False
 
         node_by_id = {n.id: n for n in block_nodes}
         co_pairs: list[dict[str, Any]] = []
@@ -281,6 +309,10 @@ class LLMClusterVerifier:
         }
 
         raw_parsed: dict[str, Any] | None = None
+        last_err: str | None = None
+        last_is_404 = False
+        self.calls += 1
+
         async with self.semaphore:
             for rf_mode in ("json_schema", "json_object"):
                 body = dict(base_body)
@@ -296,34 +328,56 @@ class LLMClusterVerifier:
                 else:
                     body["response_format"] = {"type": "json_object"}
 
-                try:
-                    async with self.session.post(
-                        self.url, json=body, headers=self.headers, timeout=self.timeout
-                    ) as resp:
-                        text = await resp.text()
-                        if resp.status == 200:
-                            rjson = json.loads(text)
-                            choices = rjson.get("choices") or []
-                            msg = choices[0].get("message") if choices else {}
-                            content = msg.get("content") if isinstance(msg, dict) else None
-                            if content:
-                                raw_parsed = (
-                                    content
-                                    if isinstance(content, dict)
-                                    else _strip_and_parse_json(str(content))
-                                )
+                for attempt in range(1, 3):
+                    try:
+                        async with self.session.post(
+                            self.url, json=body, headers=self.headers, timeout=self.timeout
+                        ) as resp:
+                            text = await resp.text()
+                            if resp.status == 200:
+                                rjson = json.loads(text)
+                                choices = rjson.get("choices") or []
+                                msg = choices[0].get("message") if choices else {}
+                                content = msg.get("content") if isinstance(msg, dict) else None
+                                if content:
+                                    raw_parsed = (
+                                        content
+                                        if isinstance(content, dict)
+                                        else _strip_and_parse_json(str(content))
+                                    )
+                                    last_err = None
+                                else:
+                                    last_err = "Empty completion content from LLM"
+                                break
+                            if resp.status == 400 and rf_mode == "json_schema":
+                                last_err = f"HTTP 400 (json_schema): {text[:200]}"
+                                break
+                            if resp.status in (429, 502, 503, 504) and attempt < 2:
+                                retry_after = resp.headers.get("Retry-After")
+                                delay = min(15.0, float(retry_after)) if retry_after and retry_after.replace(".", "", 1).isdigit() else 2.0
+                                await asyncio.sleep(delay)
+                                continue
+                            last_is_404 = resp.status == 404
+                            last_err = f"HTTP {resp.status} from {self.url} (model={self.model}): {text[:220]}"
                             break
-                        if resp.status == 400 and rf_mode == "json_schema":
+                    except Exception as exc:
+                        last_err = f"{type(exc).__name__} on {self.url}: {exc}"
+                        if attempt < 2:
+                            await asyncio.sleep(1.0)
                             continue
                         break
-                except Exception:
-                    if rf_mode == "json_schema":
-                        continue
+
+                if raw_parsed is not None:
                     break
+                if last_err and "json_schema" in last_err:
+                    continue
+                break
 
-        if not raw_parsed:
-            return []
+        if raw_parsed is None:
+            self._record_error(last_err or "LLM returned empty response", is_404=last_is_404)
+            return [], True
 
+        self.succeeded += 1
         results: list[tuple[list[EntityNode], float, str]] = []
         used_ids: set[int] = set()
         for grp in raw_parsed.get("merge_groups") or []:
@@ -348,7 +402,7 @@ class LLMClusterVerifier:
             reason = str(grp.get("reason") or raw_parsed.get("notes") or "").strip()[:300]
             results.append((sub_nodes, conf, reason))
 
-        return results
+        return results, False
 
 
 class DeciderPruner:
@@ -378,6 +432,17 @@ class DeciderPruner:
             self.question_type = "choice"
         self.timeout = aiohttp.ClientTimeout(total=timeout_sec)
         self.semaphore = asyncio.Semaphore(max(1, concurrency))
+        self.calls = 0
+        self.succeeded = 0
+        self.errors = 0
+        self.error_samples: list[str] = []
+
+    def _record_error(self, msg: str) -> None:
+        self.errors += 1
+        if len(self.error_samples) < 5:
+            self.error_samples.append(msg)
+        if self.errors <= 3:
+            print(f"[ERROR][DeciderPruner] {msg}", flush=True)
 
     @staticmethod
     def _format_entity_summary(node: EntityNode) -> str:
@@ -432,16 +497,39 @@ class DeciderPruner:
                 "questions": {"same_entity": q_spec},
             }
 
+        self.calls += 1
+        data: dict[str, Any] | None = None
+        last_err: str | None = None
         async with self.semaphore:
-            try:
-                async with self.session.post(
-                    self.url, json=payload, headers=self.headers, timeout=self.timeout
-                ) as resp:
-                    if resp.status != 200:
-                        return False, 0.0, f"HTTP {resp.status}"
-                    data = await resp.json()
-            except Exception as exc:
-                return False, 0.0, f"{type(exc).__name__}: {exc}"
+            for attempt in range(1, 3):
+                try:
+                    async with self.session.post(
+                        self.url, json=payload, headers=self.headers, timeout=self.timeout
+                    ) as resp:
+                        if resp.status == 200:
+                            data = await resp.json()
+                            last_err = None
+                            break
+                        err_body = await resp.text()
+                        if resp.status in (429, 502, 503, 504) and attempt < 2:
+                            retry_after = resp.headers.get("Retry-After")
+                            delay = min(15.0, float(retry_after)) if retry_after and retry_after.replace(".", "", 1).isdigit() else 2.0
+                            await asyncio.sleep(delay)
+                            continue
+                        last_err = f"HTTP {resp.status} from {self.url} (model={self.model}): {err_body[:220]}"
+                        break
+                except Exception as exc:
+                    last_err = f"{type(exc).__name__} on {self.url}: {exc}"
+                    if attempt < 2:
+                        await asyncio.sleep(1.0)
+                        continue
+                    break
+
+        if data is None:
+            self._record_error(last_err or "Empty decider response")
+            return False, 0.0, last_err or "empty response"
+
+        self.succeeded += 1
 
         ans = (data.get("answers") or {}).get("same_entity") or {}
         if not isinstance(ans, dict):

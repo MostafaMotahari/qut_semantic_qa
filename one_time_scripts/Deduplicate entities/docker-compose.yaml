@@ -14,10 +14,10 @@ services:
     environment:
       DATABASE_URL: "${DATABASE_URL:-postgresql://postgres:postgres@postgres:5432/datasets}"
       LLM_URL: "${LLM_URL:-http://llm-proxy:8000/v1/chat/completions}"
-      LLM_MODEL: "${LLM_MODEL:-gemini-2.5-flash}"
+      LLM_MODEL: "${LLM_MODEL:-auto}"
       LLM_API_KEY: "${LLM_API_KEY:-}"
       DECIDER_URL: "${DECIDER_URL:-http://llm-proxy:8000/v1/systemone}"
-      DECIDER_MODEL: "${DECIDER_MODEL:-general}"
+      DECIDER_MODEL: "${DECIDER_MODEL:-auto}"
       DECIDER_API_KEY: "${DECIDER_API_KEY:-}"
       DECIDER_QUESTION_TYPE: "${DECIDER_QUESTION_TYPE:-choice}"
       MIN_CONFIDENCE: "${MIN_CONFIDENCE:-0.90}"

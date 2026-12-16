@@ -34,17 +34,23 @@ Run high-confidence deduplication & apply with automatic backup (default):
 docker compose run --rm entity-deduplicator
 ```
 
-Use Google `gemini-decision-1` via `llm-proxy` to prune/confirm clusters:
+Use `--build` on first run or after script updates (`LLM_MODEL=auto` and `DECIDER_MODEL=auto` auto-detect active models via `llm-proxy` `/v1/models`):
 ```bash
+docker compose run --rm --build entity-deduplicator
+```
+
+Use Google `gemini-decision-1` + a specific chat model explicitly:
+```bash
+LLM_MODEL=gemini-3.1-flash-lite \
 DECIDER_URL=http://llm-proxy:8000/v1/systemone \
 DECIDER_MODEL=gemini-decision-1 \
-docker compose run --rm entity-deduplicator
+docker compose run --rm --build entity-deduplicator
 ```
 
 Or run in Decider-only mode (e.g. `jev` or `gemini-decision-1` without chat LLM):
 ```bash
 DECIDER_MODEL=gemini-decision-1 \
-docker compose run --rm entity-deduplicator --decider-only
+docker compose run --rm --build entity-deduplicator --decider-only
 ```
 
 Rollback any merge run completely using its backup JSON:

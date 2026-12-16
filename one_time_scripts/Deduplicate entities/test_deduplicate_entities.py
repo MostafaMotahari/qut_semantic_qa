@@ -23,6 +23,8 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from deduplicate_entities import (
     _build_global_surname_index,
+    _pick_chat_model,
+    _pick_decider_model,
     apply_merges_with_backup,
     build_stage2_candidate_blocks,
     build_tier1_auto_safe_clusters,
@@ -280,6 +282,67 @@ class TestHybridVerificationAndPruning(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(approved[0].all_entity_ids), {10, 11})
         self.assertNotIn(12, approved[0].all_entity_ids)
         self.assertTrue(any(n.get("entity_id") == 12 and n.get("outcome") == "decider_pruned" for n in skipped))
+
+    async def test_llm_404_falls_back_to_decider_instead_of_dropping_blocks(self) -> None:
+        """If chat LLM returns HTTP 404 (unregistered model), Stage 3 must fall back to DeciderPruner."""
+        self.assertEqual(
+            _pick_chat_model("auto", ["general", "gemini-decision-1", "gemini-3.1-flash-lite", "mizan"]),
+            "gemini-3.1-flash-lite",
+        )
+        self.assertEqual(
+            _pick_decider_model("auto", ["general", "gemini-3.1-flash-lite", "gemini-decision-1"]),
+            "gemini-decision-1",
+        )
+
+        n1 = _node(1, "دکتر فرنام", "professor", [1, 2, 3, 4], samples=["دکتر فرنام عالیه"])
+        n2 = _node(2, "فرنام", "other", [5], samples=["فرنام امتحانش خوبه"])
+        nodes = {1: n1, 2: n2}
+        surnames = _build_global_surname_index(nodes)
+        blocks = build_stage2_candidate_blocks(nodes, surnames)
+        self.assertEqual(len(blocks), 1)
+
+        class _Resp:
+            def __init__(self, status: int, payload: dict) -> None:
+                self.status = status
+                self._payload = payload
+                self.headers = {}
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def text(self) -> str:
+                return json.dumps(self._payload, ensure_ascii=False)
+
+            async def json(self) -> dict:
+                return self._payload
+
+        def fake_post(session_self, url, json=None, headers=None, timeout=None):
+            if str(url).endswith("/chat/completions"):
+                return _Resp(404, {"detail": "Model 'gemini-2.5-flash' not found"})
+            return _Resp(200, {"answers": {"same_entity": {"choice": "yes", "probabilities": {"yes": 0.94, "no": 0.06}, "confidence": 0.94}}})
+
+        stats: dict = {}
+        async with aiohttp.ClientSession() as session:
+            llm = LLMClusterVerifier(session, "http://llm-proxy:8000/v1/chat/completions", model="gemini-2.5-flash")
+            dec = DeciderPruner(session, "http://llm-proxy:8000/v1/systemone", model="gemini-decision-1")
+            with patch.object(aiohttp.ClientSession, "post", new=fake_post):
+                approved, _skipped = await verify_and_prune_blocks(
+                    blocks,
+                    llm_verifier=llm,
+                    decider_pruner=dec,
+                    min_confidence=0.90,
+                    stats_out=stats,
+                )
+
+        self.assertEqual(stats["llm_errors"], 1)
+        self.assertEqual(stats["decider_calls"], 1)
+        self.assertEqual(stats["decider_succeeded"], 1)
+        self.assertEqual(len(approved), 1)
+        self.assertEqual(approved[0].source, "decider_only")
+        self.assertEqual(set(approved[0].all_entity_ids), {1, 2})
 
 
 class _FakeDbPool:

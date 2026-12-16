@@ -73,9 +73,9 @@ DEFAULT_DATABASE_URL = os.getenv(
     "postgresql://postgres:postgres@postgres:5432/datasets",
 )
 DEFAULT_LLM_URL = os.getenv("LLM_URL", "http://llm-proxy:8000/v1/chat/completions")
-DEFAULT_LLM_MODEL = os.getenv("LLM_MODEL", "gemini-2.5-flash")
+DEFAULT_LLM_MODEL = os.getenv("LLM_MODEL", "auto")
 DEFAULT_DECIDER_URL = os.getenv("DECIDER_URL", "http://llm-proxy:8000/v1/systemone")
-DEFAULT_DECIDER_MODEL = os.getenv("DECIDER_MODEL", "general")
+DEFAULT_DECIDER_MODEL = os.getenv("DECIDER_MODEL", "auto")
 DEFAULT_DECIDER_QUESTION_TYPE = os.getenv("DECIDER_QUESTION_TYPE", "choice")
 DEFAULT_MIN_CONFIDENCE = float(os.getenv("MIN_CONFIDENCE", "0.90"))
 DEFAULT_RUNS_DIR = os.getenv("RUNS_DIR", str(SCRIPT_DIR / "runs"))
@@ -563,122 +563,274 @@ def build_stage2_candidate_blocks(
     return blocks
 
 
+async def _discover_models(session: aiohttp.ClientSession, endpoint_url: str, api_key: str | None) -> list[str]:
+    """Query `/v1/models` on `llm-proxy` (best-effort) so auto/missing model mistakes fail loudly upfront."""
+    clean = endpoint_url.strip().rstrip("/")
+    for suffix in ("/v1/chat/completions", "/chat/completions", "/v1/systemone", "/systemone", "/v1beta/decisions", "/v1/decisions", "/decisions", "/v1beta", "/v1"):
+        if clean.endswith(suffix):
+            base = clean[: -len(suffix)].rstrip("/")
+            break
+    else:
+        base = clean
+    models_url = f"{base}/v1/models"
+    headers = {}
+    if api_key and api_key.strip():
+        k = api_key.strip()
+        headers["Authorization"] = k if k.startswith("Bearer ") else f"Bearer {k}"
+    try:
+        async with session.get(models_url, headers=headers, timeout=aiohttp.ClientTimeout(total=5.0)) as resp:
+            if resp.status != 200:
+                return []
+            data = await resp.json()
+            rows = data.get("data") or []
+            return [str(r["id"]).strip() for r in rows if isinstance(r, dict) and r.get("id")]
+    except Exception:
+        return []
+
+
+def _pick_chat_model(requested: str, available: list[str]) -> str | None:
+    req = (requested or "").strip()
+    if not available:
+        return "gemini-2.5-flash" if req.lower() == "auto" else (req or None)
+
+    avail_map = {m.lower(): m for m in available}
+    non_special = [
+        m for m in available
+        if m.lower() != "general"
+        and "decision" not in m.lower()
+        and "embed" not in m.lower()
+        and "mizan" not in m.lower()
+    ]
+
+    if req.lower() != "auto":
+        if req.lower() in avail_map:
+            return avail_map[req.lower()]
+        print(
+            f"[WARNING] Requested LLM model '{req}' was NOT found on llm-proxy (available: {available}).",
+            flush=True,
+        )
+        # Fall through cleanly to pick an available chat model rather than failing 500x with HTTP 404
+
+    for pref in ("gemini-2.5-flash", "gemini-4-hydrogen", "gemini-3.1-flash-lite", "gemini-3.5-flash-lite"):
+        if pref in avail_map:
+            return avail_map[pref]
+    for m in non_special:
+        if "gemini" in m.lower():
+            return m
+    if non_special:
+        return non_special[0]
+    return avail_map.get("general")
+
+
+def _pick_decider_model(requested: str, available: list[str]) -> str | None:
+    req = (requested or "").strip()
+    if not available:
+        return "general" if req.lower() == "auto" else (req or None)
+
+    avail_map = {m.lower(): m for m in available}
+    if req.lower() != "auto":
+        if req.lower() in avail_map:
+            return avail_map[req.lower()]
+        print(
+            f"[WARNING] Requested DECIDER model '{req}' was NOT found on llm-proxy (available: {available}).",
+            flush=True,
+        )
+
+    for pref in ("gemini-decision-2", "gemini-decision-1"):
+        if pref in avail_map:
+            return avail_map[pref]
+    for m in available:
+        if "decision" in m.lower() or "jev" in m.lower() or "mizan" in m.lower():
+            return m
+    return avail_map.get("general") or (available[0] if available else None)
+
+
 async def verify_and_prune_blocks(
     blocks: list[CandidateBlock],
     *,
     llm_verifier: LLMClusterVerifier | None,
     decider_pruner: DeciderPruner | None,
     min_confidence: float,
+    stats_out: dict[str, Any] | None = None,
 ) -> tuple[list[MergeCluster], list[dict[str, Any]]]:
     """
     Execute Stage 3 across candidate blocks using LLM verification (`LLMClusterVerifier`)
     and/or calibrated Decider pruning (`DeciderPruner` via Gemini Decision 1 / Jev / Mizan).
+    If `LLMClusterVerifier` fails on a block (or hits repeated 404s) and `decider_pruner`
+    is configured, falls back seamlessly to `decider_pruner` instead of silently dropping blocks.
     Returns `(approved_clusters, skipped_or_pruned_reports)`.
     """
     approved: list[MergeCluster] = []
     skipped_notes: list[dict[str, Any]] = []
+    total_blocks = len(blocks)
+    processed = 0
+    llm_disabled_404 = False
+
+    async def _run_decider_only(block: CandidateBlock) -> None:
+        assert decider_pruner is not None
+        kept, dec_conf, pruned = await decider_pruner.prune_cluster(
+            block.nodes, min_confidence=min_confidence
+        )
+        if pruned:
+            skipped_notes.extend({"outcome": "decider_pruned", **p} for p in pruned)
+        if len(kept) >= 2 and dec_conf >= min_confidence:
+            winner, w_name, w_type, w_desc = select_winner_node(kept)
+            approved.append(
+                MergeCluster(
+                    member_nodes=kept,
+                    winner_node=winner,
+                    canonical_name=w_name,
+                    entity_type=w_type,
+                    merged_description=w_desc,
+                    confidence=dec_conf,
+                    source="decider_only",
+                    reason=f"Decider confirmed all kept members (min prob_yes={dec_conf:.3f}).",
+                    pruned_notes=pruned,
+                )
+            )
 
     async def _process_block(block: CandidateBlock) -> None:
-        if llm_verifier is not None:
-            proposed = await llm_verifier.verify_block(block.nodes, block_reasons=block.reasons)
-            if not proposed:
+        nonlocal processed, llm_disabled_404
+        try:
+            use_llm = llm_verifier is not None and not llm_disabled_404
+            if use_llm:
+                assert llm_verifier is not None
+                if llm_verifier.not_found_count >= 3 and llm_verifier.succeeded == 0:
+                    if not llm_disabled_404:
+                        llm_disabled_404 = True
+                        print(
+                            f"[WARNING] LLM model '{llm_verifier.model}' returned 404 repeatedly; "
+                            f"switching remaining Stage 3 blocks to Decider fallback.",
+                            flush=True,
+                        )
+                    use_llm = False
+
+            if use_llm:
+                assert llm_verifier is not None
+                proposed, llm_failed = await llm_verifier.verify_block_with_status(
+                    block.nodes, block_reasons=block.reasons
+                )
+                if llm_failed:
+                    if decider_pruner is not None:
+                        await _run_decider_only(block)
+                    else:
+                        skipped_notes.append(
+                            {
+                                "block_entities": [n.canonical_name for n in block.nodes],
+                                "reasons": block.reasons,
+                                "outcome": "llm_error_no_decider_fallback",
+                            }
+                        )
+                    return
+
+                if not proposed:
+                    skipped_notes.append(
+                        {
+                            "block_entities": [n.canonical_name for n in block.nodes],
+                            "reasons": block.reasons,
+                            "outcome": "llm_keep_separate",
+                        }
+                    )
+                    return
+
+                for sub_nodes, llm_conf, llm_reason in proposed:
+                    if decider_pruner is not None:
+                        if llm_conf < 0.70:
+                            skipped_notes.append(
+                                {
+                                    "block_entities": [n.canonical_name for n in sub_nodes],
+                                    "outcome": f"llm_low_conf:{llm_conf:.2f}",
+                                    "reason": llm_reason,
+                                }
+                            )
+                            continue
+                        kept, dec_conf, pruned = await decider_pruner.prune_cluster(
+                            sub_nodes, min_confidence=min_confidence
+                        )
+                        if pruned:
+                            skipped_notes.extend({"outcome": "decider_pruned", **p} for p in pruned)
+                        if len(kept) < 2:
+                            continue
+                        winner, w_name, w_type, w_desc = select_winner_node(kept)
+                        combined_conf = round(min(llm_conf, dec_conf), 4)
+                        approved.append(
+                            MergeCluster(
+                                member_nodes=kept,
+                                winner_node=winner,
+                                canonical_name=w_name,
+                                entity_type=w_type,
+                                merged_description=w_desc,
+                                confidence=max(combined_conf, dec_conf) if llm_conf >= min_confidence else combined_conf,
+                                source="llm_and_decider",
+                                reason=llm_reason,
+                                pruned_notes=pruned,
+                            )
+                        )
+                    else:
+                        if llm_conf < min_confidence:
+                            skipped_notes.append(
+                                {
+                                    "block_entities": [n.canonical_name for n in sub_nodes],
+                                    "outcome": f"llm_below_threshold:{llm_conf:.2f}",
+                                    "reason": llm_reason,
+                                }
+                            )
+                            continue
+                        winner, w_name, w_type, w_desc = select_winner_node(sub_nodes)
+                        approved.append(
+                            MergeCluster(
+                                member_nodes=sub_nodes,
+                                winner_node=winner,
+                                canonical_name=w_name,
+                                entity_type=w_type,
+                                merged_description=w_desc,
+                                confidence=round(llm_conf, 4),
+                                source="llm_verified",
+                                reason=llm_reason,
+                            )
+                        )
+            elif decider_pruner is not None:
+                await _run_decider_only(block)
+            else:
                 skipped_notes.append(
                     {
                         "block_entities": [n.canonical_name for n in block.nodes],
                         "reasons": block.reasons,
-                        "outcome": "llm_keep_separate",
+                        "outcome": "unverified_no_verifier_configured",
                     }
                 )
-                return
-
-            for sub_nodes, llm_conf, llm_reason in proposed:
-                if decider_pruner is not None:
-                    # Independently check/prune members against highest-claim winner via Decider
-                    if llm_conf < 0.70:
-                        skipped_notes.append(
-                            {
-                                "block_entities": [n.canonical_name for n in sub_nodes],
-                                "outcome": f"llm_low_conf:{llm_conf:.2f}",
-                                "reason": llm_reason,
-                            }
-                        )
-                        continue
-                    kept, dec_conf, pruned = await decider_pruner.prune_cluster(
-                        sub_nodes, min_confidence=min_confidence
-                    )
-                    if pruned:
-                        skipped_notes.extend({"outcome": "decider_pruned", **p} for p in pruned)
-                    if len(kept) < 2:
-                        continue
-                    winner, w_name, w_type, w_desc = select_winner_node(kept)
-                    combined_conf = round(min(llm_conf, dec_conf), 4)
-                    approved.append(
-                        MergeCluster(
-                            member_nodes=kept,
-                            winner_node=winner,
-                            canonical_name=w_name,
-                            entity_type=w_type,
-                            merged_description=w_desc,
-                            confidence=max(combined_conf, dec_conf) if llm_conf >= min_confidence else combined_conf,
-                            source="llm_and_decider",
-                            reason=llm_reason,
-                            pruned_notes=pruned,
-                        )
-                    )
-                else:
-                    if llm_conf < min_confidence:
-                        skipped_notes.append(
-                            {
-                                "block_entities": [n.canonical_name for n in sub_nodes],
-                                "outcome": f"llm_below_threshold:{llm_conf:.2f}",
-                                "reason": llm_reason,
-                            }
-                        )
-                        continue
-                    winner, w_name, w_type, w_desc = select_winner_node(sub_nodes)
-                    approved.append(
-                        MergeCluster(
-                            member_nodes=sub_nodes,
-                            winner_node=winner,
-                            canonical_name=w_name,
-                            entity_type=w_type,
-                            merged_description=w_desc,
-                            confidence=round(llm_conf, 4),
-                            source="llm_verified",
-                            reason=llm_reason,
-                        )
-                    )
-        elif decider_pruner is not None:
-            kept, dec_conf, pruned = await decider_pruner.prune_cluster(
-                block.nodes, min_confidence=min_confidence
-            )
-            if pruned:
-                skipped_notes.extend({"outcome": "decider_pruned", **p} for p in pruned)
-            if len(kept) >= 2 and dec_conf >= min_confidence:
-                winner, w_name, w_type, w_desc = select_winner_node(kept)
-                approved.append(
-                    MergeCluster(
-                        member_nodes=kept,
-                        winner_node=winner,
-                        canonical_name=w_name,
-                        entity_type=w_type,
-                        merged_description=w_desc,
-                        confidence=dec_conf,
-                        source="decider_only",
-                        reason=f"Decider confirmed all kept members (min prob_yes={dec_conf:.3f}).",
-                        pruned_notes=pruned,
-                    )
+        finally:
+            processed += 1
+            if total_blocks >= 25 and (processed % 25 == 0 or processed == total_blocks):
+                l_ok = llm_verifier.succeeded if llm_verifier else 0
+                l_err = llm_verifier.errors if llm_verifier else 0
+                d_ok = decider_pruner.succeeded if decider_pruner else 0
+                d_err = decider_pruner.errors if decider_pruner else 0
+                print(
+                    f"[Stage 3] {processed}/{total_blocks} blocks | "
+                    f"llm_ok={l_ok} llm_err={l_err} | decider_ok={d_ok} decider_err={d_err} | "
+                    f"clusters={len(approved)}",
+                    flush=True,
                 )
-        else:
-            skipped_notes.append(
-                {
-                    "block_entities": [n.canonical_name for n in block.nodes],
-                    "reasons": block.reasons,
-                    "outcome": "unverified_no_verifier_configured",
-                }
-            )
 
     await asyncio.gather(*[_process_block(b) for b in blocks])
+
+    if stats_out is not None:
+        stats_out.update(
+            {
+                "blocks_total": total_blocks,
+                "llm_calls": llm_verifier.calls if llm_verifier else 0,
+                "llm_succeeded": llm_verifier.succeeded if llm_verifier else 0,
+                "llm_errors": llm_verifier.errors if llm_verifier else 0,
+                "llm_error_samples": list(llm_verifier.error_samples) if llm_verifier else [],
+                "decider_calls": decider_pruner.calls if decider_pruner else 0,
+                "decider_succeeded": decider_pruner.succeeded if decider_pruner else 0,
+                "decider_errors": decider_pruner.errors if decider_pruner else 0,
+                "decider_error_samples": list(decider_pruner.error_samples) if decider_pruner else [],
+                "stage3_approved_clusters": len(approved),
+            }
+        )
+
     return approved, skipped_notes
 
 
@@ -1044,23 +1196,51 @@ async def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
         decider_pruner = None
         approved_stage3: list[MergeCluster] = []
         skipped_notes: list[dict[str, Any]] = []
+        stage3_stats: dict[str, Any] = {}
 
         async with aiohttp.ClientSession() as session:
+            avail_llm_models = (
+                await _discover_models(session, args.llm_url, args.llm_api_key)
+                if (not args.decider_only and args.llm_url)
+                else []
+            )
+            avail_dec_models = (
+                await _discover_models(session, args.decider_url, args.decider_api_key)
+                if (not args.no_decider and args.decider_url)
+                else []
+            )
+            all_seen = avail_llm_models or avail_dec_models
+            if all_seen:
+                print(f"[Preflight] Available proxy models: {all_seen}", flush=True)
+
             if not args.decider_only and args.llm_url and args.llm_model:
-                llm_verifier = LLMClusterVerifier(
-                    session,
-                    args.llm_url,
-                    model=args.llm_model,
-                    api_key=args.llm_api_key,
-                )
+                resolved_llm = _pick_chat_model(args.llm_model, avail_llm_models)
+                if resolved_llm:
+                    llm_verifier = LLMClusterVerifier(
+                        session,
+                        args.llm_url,
+                        model=resolved_llm,
+                        api_key=args.llm_api_key,
+                    )
+                    print(f"[Preflight] LLM Verifier enabled: {llm_verifier.url} (model={resolved_llm})", flush=True)
+                else:
+                    print("[Preflight] No suitable chat model found for LLM Verifier; relying on DeciderPruner.", flush=True)
+
             if not args.no_decider and args.decider_url:
-                decider_pruner = DeciderPruner(
-                    session,
-                    args.decider_url,
-                    model=args.decider_model,
-                    api_key=args.decider_api_key,
-                    question_type=args.decider_question_type,
-                )
+                resolved_dec = _pick_decider_model(args.decider_model, avail_dec_models)
+                if resolved_dec:
+                    decider_pruner = DeciderPruner(
+                        session,
+                        args.decider_url,
+                        model=resolved_dec,
+                        api_key=args.decider_api_key,
+                        question_type=args.decider_question_type,
+                    )
+                    print(
+                        f"[Preflight] Decider Pruner enabled: {decider_pruner.url} "
+                        f"(model={resolved_dec}, type={decider_pruner.question_type})",
+                        flush=True,
+                    )
 
             if blocks:
                 approved_stage3, skipped_notes = await verify_and_prune_blocks(
@@ -1068,7 +1248,9 @@ async def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
                     llm_verifier=llm_verifier,
                     decider_pruner=decider_pruner,
                     min_confidence=args.min_confidence,
+                    stats_out=stage3_stats,
                 )
+                print(f"[Stage 3 Summary] {json.dumps(stage3_stats, ensure_ascii=False)}", flush=True)
 
         final_clusters = consolidate_final_clusters(tier1_clusters, approved_stage3)
         ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
@@ -1102,6 +1284,7 @@ async def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
             "entities_after": total_before - sum(len(c.loser_entity_ids) for c in final_clusters),
             "report_path": str(report_path),
             "elapsed_sec": round(elapsed, 2),
+            "stage3_stats": stage3_stats,
             **(apply_stats or {}),
         }
         print(f"Summary ({elapsed:.1f}s): {json.dumps(summary, ensure_ascii=False)}")
