@@ -100,6 +100,17 @@ class Settings(BaseSettings):
     catalog_cache_dir: str = Field("/tmp/qut_rag_catalog_cache", alias="CATALOG_CACHE_DIR")
     use_decider_on_borderline: bool = Field(True, alias="USE_DECIDER_ON_BORDERLINE")
 
+    # ── Stage 0B: Pre-Pipeline Intake Gate ──────────────────────────────────
+    enable_intake_gate: bool = Field(True, alias="ENABLE_INTAKE_GATE")
+    intake_gate_mode: Literal["auto", "chat", "decider"] = Field(
+        "auto",
+        alias="INTAKE_GATE_MODE",
+    )
+    intake_gate_url: str | None = Field(None, alias="INTAKE_GATE_URL")
+    intake_gate_model: str | None = Field(None, alias="INTAKE_GATE_MODEL")
+    intake_gate_api_key: str | None = Field(None, alias="INTAKE_GATE_API_KEY")
+    intake_gate_timeout_sec: float = Field(10.0, alias="INTAKE_GATE_TIMEOUT_SEC")
+
     # ── Search & Retrieval Settings ──────────────────────────────────────────
     top_n_results: int = Field(
         8,
@@ -175,6 +186,25 @@ class Settings(BaseSettings):
     def effective_planner_api_key(self) -> str | None:
         """API key for the query planner model, falling back to chat_api_key / api_key."""
         return self.planner_api_key or self.chat_api_key or self.api_key
+
+    @property
+    def effective_intake_gate_api_key(self) -> str | None:
+        """API key for Stage 0B intake gate, falling back to decider/planner/chat/global keys."""
+        if self.intake_gate_api_key:
+            return self.intake_gate_api_key
+        url_l = (self.intake_gate_url or "").lower()
+        model_l = (self.intake_gate_model or "").lower()
+        wants_decider = self.intake_gate_mode == "decider" or (
+            self.intake_gate_mode == "auto"
+            and (
+                "/systemone" in url_l
+                or "/decisions" in url_l
+                or any(tok in model_l for tok in ("decision", "mizan", "jev"))
+            )
+        )
+        if wants_decider:
+            return self.effective_decider_api_key
+        return self.effective_planner_api_key
 
     @property
     def db_url(self) -> str:

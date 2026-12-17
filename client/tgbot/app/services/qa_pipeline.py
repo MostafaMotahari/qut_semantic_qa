@@ -10,7 +10,6 @@ Replaces the legacy message-only vector RAG with:
 
 from __future__ import annotations
 
-import json
 import logging
 import time
 from typing import Any
@@ -22,10 +21,15 @@ from app.core.config import settings
 from app.messages import NO_EVIDENCE
 from app.services.rag import (
     CatalogIndex,
+    IntakeDecision,
     PipelineConfig,
     PipelineTracer,
     QueryPlan,
     apply_clarification_selection,
+    classify_message_intake,
+    fallback_direct_reply,
+    generate_direct_llm_reply,
+    post_chat_completion,
     run_claim_rag,
 )
 from app.services.rag.query_planner import GREETING_ONLY_RE
@@ -59,6 +63,7 @@ def build_pipeline_config(
     decider_model: str | None = None,
     chat_api_key: str | None = None,
     chat_model: str | None = None,
+    enable_intake_gate: bool | None = None,
 ) -> PipelineConfig:
     """Construct `PipelineConfig` from `settings` and optional per-call overrides."""
     return PipelineConfig(
@@ -76,6 +81,14 @@ def build_pipeline_config(
         chat_url=settings.chat_url,
         chat_model=chat_model or settings.chat_model,
         chat_api_key=chat_api_key if chat_api_key is not None else settings.effective_chat_api_key,
+        enable_intake_gate=(
+            settings.enable_intake_gate if enable_intake_gate is None else enable_intake_gate
+        ),
+        intake_gate_mode=settings.intake_gate_mode,
+        intake_gate_url=settings.intake_gate_url,
+        intake_gate_model=settings.intake_gate_model,
+        intake_gate_api_key=settings.intake_gate_api_key,
+        intake_gate_timeout_sec=settings.intake_gate_timeout_sec,
         ambiguity_mode=settings.ambiguity_mode,
         catalog_refresh_ttl_sec=settings.catalog_refresh_ttl_sec,
         default_claims_per_subquery=max(4, top_n if top_n is not None else settings.top_n_results),
@@ -98,14 +111,6 @@ async def resolve_interactive_clarification(
     return apply_clarification_selection(plan, group_index, selected_entity_ids, catalog, cfg)
 
 
-def _build_headers(api_key: str | None = None) -> dict[str, str]:
-    headers = {"Content-Type": "application/json"}
-    if api_key and api_key.strip():
-        key = api_key.strip()
-        headers["Authorization"] = key if key.startswith("Bearer ") else f"Bearer {key}"
-    return headers
-
-
 async def generate_answer(
     session: aiohttp.ClientSession,
     query: str,
@@ -121,18 +126,7 @@ async def generate_answer(
     Generate rich, grounded Telegram response from structured Claim-Graph context
     and verbatim student quotes.
     """
-    url = settings.chat_url.rstrip("/")
-    is_bedrock_converse = "/converse" in url
-    if not (url.endswith("/chat/completions") or is_bedrock_converse or url.endswith("/invoke")):
-        if url.endswith("/v1"):
-            url = f"{url}/chat/completions"
-        elif url.endswith("/openai"):
-            url = f"{url}/v1/chat/completions"
-        else:
-            url = f"{url}/v1/chat/completions"
-
     effective_key = api_key if api_key is not None else settings.effective_chat_api_key
-    headers = _build_headers(effective_key)
 
     default_system_prompt = (
         "شما یک راهنمای صمیمی، دقیق و باتجربه برای دانشجویان دانشگاه صنعتی قم (QUT) هستید؛ "
@@ -177,110 +171,39 @@ async def generate_answer(
         "۶. در پاسخ چندبخشی، جمع‌بندی عملی را با عنوان 📌 **جمع‌بندی:** بنویسید."
     )
 
-    effective_model = model_name or settings.chat_model
-    if is_bedrock_converse:
-        payload: dict[str, Any] = {
-            "system": [{"text": effective_system_prompt}],
-            "messages": [{"role": "user", "content": [{"text": user_prompt}]}],
-            "inferenceConfig": {"maxTokens": 1800, "temperature": 0.55},
-        }
-    else:
-        payload = {
-            "model": effective_model,
-            "messages": [
-                {"role": "system", "content": effective_system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
-            "temperature": 0.55,
-            "max_tokens": 1800,
-        }
+    return await post_chat_completion(
+        session,
+        chat_url=settings.chat_url,
+        model_name=model_name or settings.chat_model,
+        system_prompt=effective_system_prompt,
+        user_prompt=user_prompt,
+        api_key=effective_key,
+        temperature=0.55,
+        max_tokens=1800,
+        timeout_sec=timeout_sec,
+    )
 
-    def _extract_answer(data: dict[str, Any]) -> str | None:
-        choices = data.get("choices", [])
-        if choices and isinstance(choices, list) and isinstance(choices[0], dict):
-            msg = choices[0].get("message")
-            if isinstance(msg, dict) and msg.get("content") is not None:
-                return str(msg["content"]).strip()
-        if "output" in data and isinstance(data["output"], dict):
-            out_msg = data["output"].get("message")
-            if isinstance(out_msg, dict):
-                contents = out_msg.get("content", [])
-                if contents and isinstance(contents, list) and isinstance(contents[0], dict):
-                    if "text" in contents[0]:
-                        return str(contents[0]["text"]).strip()
-        if "content" in data and isinstance(data["content"], list) and len(data["content"]) > 0:
-            if isinstance(data["content"][0], dict) and "text" in data["content"][0]:
-                return str(data["content"][0]["text"]).strip()
-        return None
 
-    t0 = time.time()
-    try:
-        async with session.post(
-            url,
-            json=payload,
-            headers=headers,
-            timeout=aiohttp.ClientTimeout(total=timeout_sec),
-        ) as resp:
-            elapsed = round((time.time() - t0) * 1000, 2)
-            if resp.status == 200:
-                data = await resp.json()
-                answer_text = _extract_answer(data)
-                if answer_text is not None:
-                    return {
-                        "success": True,
-                        "answer": answer_text,
-                        "model": data.get("model", effective_model),
-                        "elapsed_ms": elapsed,
-                    }
-                return {
-                    "success": False,
-                    "error": f"Invalid response format: {data}",
-                    "elapsed_ms": elapsed,
-                }
-
-            text = await resp.text()
-            logger.error("Chat model HTTP %d error from %s: %s", resp.status, url, text)
-            if resp.status == 400 and not is_bedrock_converse and ("max_completion_tokens" in text or "max_tokens" in text):
-                alt_payload = dict(payload)
-                alt_payload.pop("max_tokens", None)
-                alt_payload["max_completion_tokens"] = 1800
-                if "temperature" in text:
-                    alt_payload.pop("temperature", None)
-                async with session.post(
-                    url,
-                    json=alt_payload,
-                    headers=headers,
-                    timeout=aiohttp.ClientTimeout(total=timeout_sec),
-                ) as retry_resp:
-                    if retry_resp.status == 200:
-                        retry_data = await retry_resp.json()
-                        retry_answer = _extract_answer(retry_data)
-                        if retry_answer is not None:
-                            return {
-                                "success": True,
-                                "answer": retry_answer,
-                                "model": retry_data.get("model", effective_model),
-                                "elapsed_ms": round((time.time() - t0) * 1000, 2),
-                            }
-
-            err_detail = text
-            try:
-                err_json = json.loads(text)
-                if isinstance(err_json, dict) and isinstance(err_json.get("error"), dict):
-                    err_detail = err_json["error"].get("message") or err_detail
-            except Exception:
-                pass
-            return {
-                "success": False,
-                "error": f"HTTP {resp.status} from chat model: {err_detail}",
-                "elapsed_ms": elapsed,
-            }
-    except Exception as exc:
-        return {
-            "success": False,
-            "error": str(exc),
-            "elapsed_ms": round((time.time() - t0) * 1000, 2),
-        }
+async def generate_direct_llm_response(
+    session: aiohttp.ClientSession,
+    query: str,
+    config: PipelineConfig,
+    *,
+    intent: str = "unrelated",
+    conversation_history: list[dict[str, Any]] | None = None,
+    system_prompt: str | None = None,
+    timeout_sec: float = 60.0,
+) -> dict[str, Any]:
+    """Generate a direct Chat LLM answer when Stage 0B bypasses the RAG pipeline."""
+    return await generate_direct_llm_reply(
+        session,
+        query,
+        config,
+        intent=intent,
+        conversation_history=conversation_history,
+        system_prompt=system_prompt,
+        timeout_sec=timeout_sec,
+    )
 
 
 async def run_qa_pipeline(
@@ -298,18 +221,18 @@ async def run_qa_pipeline(
     chat_api_key: str | None = None,
     chat_model: str | None = None,
     system_prompt: str | None = None,
+    enable_intake_gate: bool | None = None,
     tracer: PipelineTracer | None = None,
 ) -> dict[str, Any]:
     """
     Execute the complete Claim-Graph + Query Planner QA pipeline:
+      0b. Pre-Pipeline Intake Gate (direct LLM bypass for greeting / spam / unrelated)
       1. Catalog Grounding (`CatalogIndex`)
       2. Hybrid Query Planning (Fast Path vs Gemini 2.5 Flash)
       3. Interactive Ambiguity Pause OR Claim-Graph Execution + Quote Hydration
       4. Grounded Answer Generation (`generate_answer`)
     """
     total_t0 = time.time()
-    conn = Tortoise.get_connection("ai_data")
-    catalog = get_catalog_index()
     config = build_pipeline_config(
         top_n=top_n,
         embed_api_key=embed_api_key,
@@ -318,10 +241,102 @@ async def run_qa_pipeline(
         decider_model=decider_model,
         chat_api_key=chat_api_key,
         chat_model=chat_model,
+        enable_intake_gate=enable_intake_gate,
     )
     parsed_override = QueryPlan.model_validate(override_plan) if override_plan else None
+    is_resuming_clarification = bool(
+        parsed_override is not None or selected_entity_ids or clarification_choices
+    )
 
+    intake_decision: IntakeDecision | None = None
     async with aiohttp.ClientSession() as session:
+        if config.enable_intake_gate and not is_resuming_clarification:
+            if tracer is not None:
+                await tracer.start_step(
+                    "0b_intake_gate",
+                    {
+                        "mode": config.intake_gate_mode,
+                        "query_chars": len(query),
+                    },
+                )
+            intake_decision = await classify_message_intake(
+                session,
+                query,
+                config,
+                conversation_history=conversation_history,
+            )
+            if tracer is not None:
+                await tracer.end_step(
+                    "0b_intake_gate",
+                    elapsed_ms=intake_decision.elapsed_ms,
+                    details=intake_decision.to_dict(),
+                )
+
+            if not intake_decision.requires_pipeline:
+                if tracer is not None:
+                    tracer.mode_label = f"direct_llm ({intake_decision.intent})"
+                    await tracer.start_step(
+                        "5_direct_llm_answer",
+                        {
+                            "intent": intake_decision.intent,
+                            "source": intake_decision.source,
+                            "chat_url": config.chat_url,
+                            "chat_model": config.chat_model,
+                        },
+                    )
+                step5 = await generate_direct_llm_response(
+                    session,
+                    query,
+                    config,
+                    intent=intake_decision.intent,
+                    conversation_history=conversation_history,
+                )
+                if tracer is not None:
+                    await tracer.end_step(
+                        "5_direct_llm_answer",
+                        status="done" if step5.get("success") else "failed",
+                        elapsed_ms=step5.get("elapsed_ms"),
+                        details={
+                            "model": step5.get("model", config.chat_model),
+                            "answer_chars": len(step5.get("answer") or ""),
+                            "success": step5.get("success", False),
+                            "error": step5.get("error"),
+                        },
+                    )
+                gen_error = step5.get("error") if not step5.get("success") else None
+                if not step5.get("success"):
+                    step5["answer"] = fallback_direct_reply(intake_decision.intent)
+
+                return {
+                    "success": True,
+                    "intake_bypassed": True,
+                    "intake_decision": intake_decision.to_dict(),
+                    "is_out_of_scope": True,
+                    "needs_clarification": False,
+                    "ambiguous_groups": [],
+                    "resolved_entities": [],
+                    "total_claims_kept": 0,
+                    "fallback_count": 0,
+                    "context_text": "",
+                    "plan": {
+                        "mode": "out_of_scope",
+                        "planner_source": intake_decision.source,
+                        "intent": intake_decision.intent,
+                        "rewritten_query": query,
+                        "sub_queries": [],
+                    },
+                    "step5_generation": step5,
+                    "answer": step5.get("answer", ""),
+                    "generation_error": gen_error,
+                    "flow_summary": tracer.to_result_payload() if tracer is not None else {},
+                    "total_elapsed_ms": round((time.time() - total_t0) * 1000, 2),
+                }
+        elif tracer is not None:
+            skip_reason = "resuming clarification" if is_resuming_clarification else "disabled in config"
+            await tracer.skip_step("0b_intake_gate", skip_reason)
+
+        conn = Tortoise.get_connection("ai_data")
+        catalog = get_catalog_index()
         rag_res = await run_claim_rag(
             conn,
             session,
@@ -420,6 +435,8 @@ async def run_qa_pipeline(
 
     return {
         **rag_res,
+        "intake_bypassed": False,
+        "intake_decision": intake_decision.to_dict() if intake_decision is not None else None,
         "step5_generation": step5,
         "answer": step5.get("answer", ""),
         "generation_error": step5.get("error") if not step5.get("success") else None,

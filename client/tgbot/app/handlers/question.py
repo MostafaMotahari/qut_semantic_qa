@@ -23,6 +23,7 @@ from app.models.conversation import MessageRole
 from app.models.user import TgBotUser
 from app.repositories.conversation_repo import ConversationRepository
 from app.repositories.query_log_repo import QueryLogRepository
+from app.services.rag import quick_intake_precheck
 from app.states.question import QuestionFlow
 from app.tasks.qa_tasks import (
     CLARIFY_KEY_PREFIX,
@@ -59,6 +60,7 @@ async def ask_start(message: Message, state: FSMContext) -> None:
 @router.message(F.text & ~F.text.startswith("/") & ~F.text.in_({"🔍 پرسیدن سؤال", "🆕 گفتگوی جدید", "ℹ️ راهنما"}))
 async def receive_question(message: Message, state: FSMContext, db_user: TgBotUser) -> None:
     question = message.text.strip()
+    was_waiting = (await state.get_state()) == QuestionFlow.waiting_for_question
     await state.clear()
 
     task_id = str(uuid.uuid4())
@@ -83,10 +85,22 @@ async def receive_question(message: Message, state: FSMContext, db_user: TgBotUs
         conversation_id=str(conv_id),
     )
 
-    await message.answer(
-        "دارم توی آرشیو می‌گردم ببینم بچه‌ها در این باره چی گفتن…",
-        reply_markup=main_menu(),
-    )
+    fast_intake = quick_intake_precheck(question) if settings.enable_intake_gate else None
+    if fast_intake is not None and not fast_intake.requires_pipeline:
+        try:
+            await message.bot.send_chat_action(message.chat.id, "typing")
+        except Exception:
+            pass
+        if was_waiting:
+            await message.answer(
+                "متوجه شدم! الان جواب می‌دم…",
+                reply_markup=main_menu(),
+            )
+    else:
+        await message.answer(
+            "🔍 متوجه شدم! در حال بررسی پیام شما هستم — به‌زودی جواب می‌دم…",
+            reply_markup=main_menu(),
+        )
     logger.info("Enqueued task_id=%s for user_id=%s conv=%s", task_id, db_user.id, conv_id)
 
 

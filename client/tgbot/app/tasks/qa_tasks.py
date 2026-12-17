@@ -356,21 +356,35 @@ async def process_question(
         await tracer.start_step("6_db_save_and_telegram")
         t_deliv = time.monotonic()
 
-        await ConversationRepository.add_system_message(
-            conv_id,
-            content=context_text or answer,
-            meta={
-                "type": "retrieval_context",
-                "task_id": task_id,
-                "dashboard_task_id": dashboard_task_id,
-                "plan": plan,
-                "planner_diagnostics": result.get("step2_plan", {}).get("diagnostics", {}),
-                "resolved_entities": result.get("resolved_entities", []),
-                "total_claims_kept": claims_kept,
-                "fallback_count": fallback_count,
-                "flow_summary": tracer.to_result_payload(),
-            },
-        )
+        if result.get("intake_bypassed"):
+            await ConversationRepository.add_system_message(
+                conv_id,
+                content=answer,
+                meta={
+                    "type": "intake_direct",
+                    "task_id": task_id,
+                    "dashboard_task_id": dashboard_task_id,
+                    "intake_decision": result.get("intake_decision"),
+                    "plan": plan,
+                    "flow_summary": tracer.to_result_payload(),
+                },
+            )
+        else:
+            await ConversationRepository.add_system_message(
+                conv_id,
+                content=context_text or answer,
+                meta={
+                    "type": "retrieval_context",
+                    "task_id": task_id,
+                    "dashboard_task_id": dashboard_task_id,
+                    "plan": plan,
+                    "planner_diagnostics": result.get("step2_plan", {}).get("diagnostics", {}),
+                    "resolved_entities": result.get("resolved_entities", []),
+                    "total_claims_kept": claims_kept,
+                    "fallback_count": fallback_count,
+                    "flow_summary": tracer.to_result_payload(),
+                },
+            )
 
         final_text = answer or (SEARCH_ERROR if claims_kept or fallback_count else NO_EVIDENCE)
 
@@ -380,14 +394,16 @@ async def process_question(
             content=final_text,
         )
 
-        action_token = await _store_result_actions(
-            {
-                "chat_id": chat_id,
-                "conversation_id": conversation_id,
-                "candidates": extract_followup_candidates(result, limit=3),
-            }
-        )
-        if result.get("is_out_of_scope"):
+        action_token = None
+        if not result.get("intake_bypassed"):
+            action_token = await _store_result_actions(
+                {
+                    "chat_id": chat_id,
+                    "conversation_id": conversation_id,
+                    "candidates": extract_followup_candidates(result, limit=3),
+                }
+            )
+        if result.get("intake_bypassed") or result.get("is_out_of_scope"):
             rich_msg = build_simple_rich_message(final_text, action_token=action_token)
         else:
             rich_msg = build_pipeline_rich_message(
@@ -437,6 +453,8 @@ async def process_question(
             "task_id": task_id,
             "dashboard_task_id": dashboard_task_id,
             "query": question,
+            "intake_bypassed": bool(result.get("intake_bypassed")),
+            "intake_decision": result.get("intake_decision"),
             "mode": plan.get("mode"),
             "planner_source": plan.get("planner_source"),
             "total_claims_kept": claims_kept,

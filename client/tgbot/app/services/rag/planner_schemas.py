@@ -28,6 +28,8 @@ PlannerSource = Literal["fast_path", "llm_planner", "heuristic_fallback", "user_
 
 PlannerMode = Literal["adaptive", "always_llm", "deterministic_only"]
 
+IntakeGateMode = Literal["auto", "chat", "decider"]
+
 AmbiguityMode = Literal["interactive", "partition"]
 
 EntityRole = Literal["anchor", "subject", "compared", "excluded"]
@@ -68,6 +70,13 @@ class PipelineConfig:
     chat_url: str = "http://llm-proxy:8000/v1/chat/completions"
     chat_model: str = "general"
     chat_api_key: str | None = None
+
+    enable_intake_gate: bool = True
+    intake_gate_mode: IntakeGateMode = "auto"
+    intake_gate_url: str | None = None
+    intake_gate_model: str | None = None
+    intake_gate_api_key: str | None = None
+    intake_gate_timeout_sec: float = 10.0
 
     ambiguity_mode: AmbiguityMode = "interactive"
     catalog_refresh_ttl_sec: int = 1800
