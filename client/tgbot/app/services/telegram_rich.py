@@ -383,7 +383,7 @@ def _build_discovery_table_html(step3_execution: dict[str, Any]) -> str:
         if sq.get("mode") != "discovery" or len(cands) < 2:
             continue
 
-        headers = ["گزینه", "آمار نظرات", "مثبت / منفی / مختلط", "آخرین نظر"]
+        headers = ["گزینه", "تعداد نظرها", "مثبت / منفی / ترکیبی", "آخرین نظر"]
         rows: list[list[str]] = []
         for idx, c in enumerate(cands[:8], 1):
             name = str(c.get("canonical_name") or "نامشخص")
@@ -394,13 +394,13 @@ def _build_discovery_table_html(step3_execution: dict[str, Any]) -> str:
             jdate = format_jalali_date(c.get("latest_date"), persian_digits=True)
             rows.append([
                 f"**{to_persian_digits(str(idx))}. {name}**",
-                f"{tot} گزارش",
+                f"{tot} نظر",
                 f"✅ {pos}  ❌ {neg}  ⚖️ {mix}",
                 jdate,
             ])
 
         label = str(sq.get("label") or "").strip()
-        caption = f"📊 مقایسه آماری: {label}" if label else "📊 مقایسه آماری گزینه‌های یافت‌شده"
+        caption = f"📊 نظر دانشجوها دربارهٔ {label}" if label else "📊 مقایسهٔ نظرهای دانشجوها"
         tables.append(
             _render_table_html(
                 headers,
@@ -462,7 +462,7 @@ def _render_quotes_details_html(quotes: list[dict[str, Any]]) -> str:
     if not quotes:
         return ""
     count_fa = to_persian_digits(str(len(quotes)))
-    blocks = [f"<details><summary>📚 نقل‌قول‌های مستند دانشجویان ({count_fa} مورد • تاریخ شمسی)</summary>"]
+    blocks = [f"<details><summary>💬 از حرف‌های بچه‌ها ({count_fa} پیام)</summary>"]
     for q in quotes:
         txt = q["text"]
         if len(txt) > 380:
@@ -487,7 +487,7 @@ def _render_warnings_details_html(result: dict[str, Any], *, open_by_default: bo
     warnings: list[str] = []
     unmatched = plan.get("unmatched_entity_mentions") or []
     if unmatched:
-        warnings.append("موارد یافت‌نشده در فهرست موجودیت‌های آرشیو: " + "، ".join(str(u) for u in unmatched))
+        warnings.append("این اسم‌ها رو توی فهرست آرشیو پیدا نکردم: " + "، ".join(str(u) for u in unmatched))
 
     for sq in step3.get("subquery_results") or []:
         for w in sq.get("warnings") or []:
@@ -500,7 +500,7 @@ def _render_warnings_details_html(result: dict[str, Any], *, open_by_default: bo
 
     open_attr = " open" if open_by_default else ""
     items = "".join(f"<li>{html.escape(w, quote=True)}</li>" for w in warnings[:6])
-    return f"<details{open_attr}><summary>⚠️ نکات پوشش و دقت داده‌ها</summary><ul>{items}</ul></details>"
+    return f"<details{open_attr}><summary>دربارهٔ دقت این جواب</summary><ul>{items}</ul></details>"
 
 
 def _utf8_safe_callback(data: str) -> str:
@@ -547,7 +547,7 @@ def _build_action_buttons_html(
     if action_token:
         cb_ask = html.escape(_utf8_safe_callback(f"rf:{action_token}:ask"), quote=True)
         cb_new = html.escape(_utf8_safe_callback(f"rf:{action_token}:new"), quote=True)
-        utility_buttons.append(f'<tg-button type="callback_data" style="link" data="{cb_ask}">🔍 سؤال جدید</tg-button>')
+        utility_buttons.append(f'<tg-button type="callback_data" style="link" data="{cb_ask}">سؤال بعدی</tg-button>')
         utility_buttons.append(f'<tg-button type="callback_data" style="link" data="{cb_new}">🆕 گفتگوی جدید</tg-button>')
 
     if utility_buttons:
@@ -635,15 +635,15 @@ def build_pipeline_rich_message(
     if claims_kept > 0 or fallback_count > 0:
         footer_parts: list[str] = []
         if claims_kept > 0:
-            footer_parts.append(f"🔎 {to_persian_digits(str(claims_kept))} ادعای بررسی‌شده")
+            footer_parts.append(f"🔎 {to_persian_digits(str(claims_kept))} نکته از آرشیو")
         elif fallback_count > 0:
             footer_parts.append(f"🔎 {to_persian_digits(str(fallback_count))} پیام مرتبط")
         if quotes:
-            footer_parts.append(f"💬 {to_persian_digits(str(len(quotes)))} نقل‌قول مستند")
+            footer_parts.append(f"💬 {to_persian_digits(str(len(quotes)))} نقل‌قول")
         if elapsed_ms > 0:
             sec_str = to_persian_digits(f"{elapsed_ms / 1000.0:.1f}")
             footer_parts.append(f"⏱ {sec_str} ثانیه")
-        footer_parts.append("📅 تاریخ‌ها به تقویم هجری شمسی")
+        footer_parts.append("تاریخ‌ها شمسی‌ان")
         sections.append(f"<footer>{' • '.join(footer_parts)}</footer>")
 
     buttons_html = _build_action_buttons_html(answer_text, result, action_token=action_token)

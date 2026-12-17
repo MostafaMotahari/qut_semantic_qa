@@ -25,6 +25,7 @@ from app.core.broker import broker, flush_task_progress, publish_task_progress
 from app.core.config import settings
 from app.core.database import close_db, init_db
 from app.keyboards.main import clarification_keyboard
+from app.messages import NO_EVIDENCE, SEARCH_ERROR
 from app.models.conversation import MessageRole
 from app.repositories.conversation_repo import ConversationRepository
 from app.repositories.query_log_repo import QueryLogRepository
@@ -293,15 +294,6 @@ async def process_question(
 
         if not result.get("success"):
             error_msg = result.get("error", "خطای ناشناخته")
-            logger.error("Pipeline failed: %s", error_msg)
-            await tracer.fail_active_or_step(error_msg)
-            publish_task_progress(
-                dashboard_task_id,
-                tracer.to_dashboard_labels(final_status="failed"),
-            )
-            await flush_task_progress(dashboard_task_id)
-            await QueryLogRepository.mark_error(task_id)
-            await bot.send_message(chat_id, f"⚠️ خطا در پردازش سؤال: {error_msg}")
             raise RuntimeError(f"Pipeline error: {error_msg}")
 
         # Interactive Ambiguity Pause
@@ -322,8 +314,8 @@ async def process_question(
             )
             mention = first_group.get("mention") or "این نام"
             prompt_msg = (
-                f"🤔 برای عبارت «<b>{html.escape(str(mention))}</b>» چند مورد مشابه در آرشیو پیدا شد.\n"
-                f"دقیقاً منظورتون کدومه؟"
+                f"برای «<b>{html.escape(str(mention))}</b>» چند گزینه پیدا کردم. "
+                "کدوم رو توی آرشیو بررسی کنم؟"
             )
             await bot.send_message(
                 chat_id,
@@ -380,13 +372,7 @@ async def process_question(
             },
         )
 
-        if result.get("is_out_of_scope") or claims_kept > 0 or fallback_count > 0:
-            final_text = answer or "متأسفانه پاسخی برای این سؤال یافت نشد."
-        else:
-            final_text = (
-                f"{answer}\n\n"
-                f"می‌توانید سؤالتان را با جزئیات یا نام دقیق‌تری مطرح کنید."
-            )
+        final_text = answer or (SEARCH_ERROR if claims_kept or fallback_count else NO_EVIDENCE)
 
         await ConversationRepository.add_message(
             conv_id,
@@ -487,6 +473,6 @@ async def process_question(
         await QueryLogRepository.mark_error(task_id)
         await bot.send_message(
             chat_id,
-            "⚠️ مشکلی در پردازش سؤالتان پیش آمد. لطفاً دوباره تلاش کنید.",
+            SEARCH_ERROR,
         )
         raise exc

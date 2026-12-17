@@ -13,14 +13,14 @@ def main_menu() -> ReplyKeyboardMarkup:
             [KeyboardButton(text="ℹ️ راهنما")],
         ],
         resize_keyboard=True,
-        input_field_placeholder="یک گزینه را انتخاب کنید…",
+        input_field_placeholder="سؤالت دربارهٔ صنعتی قم چیه؟",
     )
 
 
 def cancel() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [InlineKeyboardButton(text="❌ لغو", callback_data="cancel")]
+            [InlineKeyboardButton(text="فعلاً بی‌خیال", callback_data="cancel")]
         ]
     )
 
@@ -51,7 +51,7 @@ def clarification_keyboard(token: str, group: dict) -> InlineKeyboardMarkup:
         rows.append([InlineKeyboardButton(text=label[:60], callback_data=f"cl:{token}:{idx}")])
 
     rows.append([
-        InlineKeyboardButton(text="🔎 بررسی همه موارد بالا", callback_data=f"cl:{token}:all"),
-        InlineKeyboardButton(text="❌ لغو", callback_data=f"cl:{token}:cancel"),
+        InlineKeyboardButton(text="همه رو بررسی کن", callback_data=f"cl:{token}:all"),
+        InlineKeyboardButton(text="توقف جست‌وجو", callback_data=f"cl:{token}:cancel"),
     ])
     return InlineKeyboardMarkup(inline_keyboard=rows)

@@ -634,7 +634,7 @@ async def _execute_standard_subquery(
                 claim_conf_map = r3
                 rung_used = 3
                 warnings.append(
-                    f"مورد «{sq.label}» ترکیب مستقیمی بین موجودیت‌های هم‌زمان نداشت؛ نظرات کلی‌تر نمایش داده شد."
+                    f"برای «{sq.label}» پیامی که همهٔ این موارد رو با هم مطرح کنه پیدا نکردم. نظرهای زیر کلی‌ترن."
                 )
 
         # Relax strict date cutoff gracefully if zero claims matched recent window
@@ -643,7 +643,7 @@ async def _execute_standard_subquery(
                 conn, ordered_req_ids, exc_ids, excl_types, min_confidence=0.45, date_after=None, rung=1
             )
             if claim_conf_map:
-                warnings.append("در بازه زمانی جدید ادعایی یافت نشد؛ ادعاهای قدیمی‌تر آرشیو بازیابی شدند.")
+                warnings.append("برای این بازه نظر تازه‌ای پیدا نکردم. تجربه‌هایی که اینجا می‌بینی قدیمی‌ترن.")
     else:
         claim_conf_map = await _query_topic_and_vector_claim_ids(
             conn, sq, expanded_topic_ids, exc_ids, query_vec_str, date_after=date_after
@@ -653,7 +653,7 @@ async def _execute_standard_subquery(
                 conn, sq, expanded_topic_ids, exc_ids, query_vec_str, date_after=None
             )
             if claim_conf_map:
-                warnings.append("در بازه زمانی جدید ادعایی یافت نشد؛ ادعاهای قدیمی‌تر آرشیو بازیابی شدند.")
+                warnings.append("برای این بازه نظر تازه‌ای پیدا نکردم. تجربه‌هایی که اینجا می‌بینی قدیمی‌ترن.")
 
     if not claim_conf_map:
         return SubQueryExecutionResult(
@@ -842,7 +842,7 @@ async def _execute_discovery_subquery(
     if not cand_rows:
         # Fall back to standard sub-query if no target entities were discovered
         std = await _execute_standard_subquery(conn, sq, catalog, query_vec_str, now)
-        std.warnings.append(f"موجودیتی از نوع {target_type} برای مقایسه مستقیم یافت نشد.")
+        std.warnings.append("برای مقایسهٔ مستقیم گزینه‌ای پیدا نکردم.")
         return std
 
     # Apply sentiment_constraints penalty per candidate when requested (e.g., "پروژه سنگین نده")

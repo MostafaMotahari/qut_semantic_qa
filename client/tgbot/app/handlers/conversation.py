@@ -9,6 +9,7 @@ from aiogram.filters import Command
 from aiogram.types import Message
 
 from app.keyboards.main import main_menu
+from app.messages import NEW_CHAT
 from app.models.user import TgBotUser
 from app.repositories.conversation_repo import ConversationRepository
 
@@ -23,9 +24,7 @@ async def new_chat(message: Message, db_user: TgBotUser) -> None:
     conv = await ConversationRepository.create(user=db_user, title="گفتگوی جدید")
 
     await message.answer(
-        "🆕 گفتگوی جدید آغاز شد.\n"
-        "پیام‌های بعدی شما در این گفتگو ثبت خواهند شد.\n\n"
-        "سؤالتان را بپرسید 👇",
+        NEW_CHAT,
         reply_markup=main_menu(),
     )
     logger.info("New conversation %s for user_id=%s", conv.id, db_user.id)

@@ -23,9 +23,9 @@ async def cmd_start(message: Message, db_user: TgBotUser) -> None:
         await ConversationRepository.create(user=db_user, title="گفتگوی اول")
 
     await message.answer(
-        f"👋 سلام {db_user.full_name or 'کاربر'}!\n\n"
-        "من ربات *جستجوی معنایی QUT* هستم. هر سؤالی از آرشیو گفتگوها دارید از من بپرسید.",
-        parse_mode="Markdown",
+        "سلام! 👋 اینجا می‌تونی توی گفت‌وگوهای دانشجوهای صنعتی قم دنبال جواب بگردی. "
+        "سؤالت رو همون‌جوری بنویس که توی گروه می‌پرسی.\n\n"
+        "مثلاً «بچه‌ها برای انتخاب استاد ریاضی یک چه پیشنهادی داشتن؟»",
         reply_markup=main_menu(),
     )
 
@@ -34,10 +34,11 @@ async def cmd_start(message: Message, db_user: TgBotUser) -> None:
 @router.message(Command("help"))
 async def cmd_help(message: Message) -> None:
     await message.answer(
-        "*دستورات موجود:*\n"
-        "/start — شروع مجدد ربات\n"
+        "سؤالت رو همین‌جا بفرست. اگه دربارهٔ کلاس خاصی می‌پرسی، اسم درس و استاد رو هم بنویس. "
+        "جواب‌ها از تجربه‌هایی میان که دانشجوها توی گروه تعریف کردن.\n\n"
+        "برای ادامه، می‌تونی بپرسی «دربارهٔ امتحانش چی گفتن؟» "
+        "اگه موضوعت عوض شده، با /newchat یه گفت‌وگوی تازه باز کن.\n\n"
         "/ask — پرسیدن سؤال\n"
-        "/newchat — شروع گفتگوی جدید\n"
-        "/help — نمایش این پیام",
-        parse_mode="Markdown",
+        "/start — برگشتن به منوی اصلی\n"
+        "/help — دیدن راهنما",
     )

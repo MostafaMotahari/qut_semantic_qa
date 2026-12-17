@@ -18,6 +18,7 @@ from redis.asyncio import Redis
 
 from app.core.config import settings
 from app.keyboards.main import cancel, clarification_keyboard, main_menu
+from app.messages import ASK_PROMPT, EXPIRED_CHOICE, INVALID_CHOICE, NEW_CHAT
 from app.models.conversation import MessageRole
 from app.models.user import TgBotUser
 from app.repositories.conversation_repo import ConversationRepository
@@ -49,7 +50,7 @@ async def _ensure_active_conversation(db_user: TgBotUser) -> uuid.UUID:
 async def ask_start(message: Message, state: FSMContext) -> None:
     await state.set_state(QuestionFlow.waiting_for_question)
     await message.answer(
-        "✏️ سؤالتان را بنویسید:",
+        ASK_PROMPT,
         reply_markup=cancel(),
     )
 
@@ -83,7 +84,7 @@ async def receive_question(message: Message, state: FSMContext, db_user: TgBotUs
     )
 
     await message.answer(
-        "🔍 متوجه شدم! در حال تحلیل سؤال و جستجو در آرشیو هستم — به‌زودی جواب می‌دم…",
+        "دارم توی آرشیو می‌گردم ببینم بچه‌ها در این باره چی گفتن…",
         reply_markup=main_menu(),
     )
     logger.info("Enqueued task_id=%s for user_id=%s conv=%s", task_id, db_user.id, conv_id)
@@ -94,7 +95,7 @@ async def resolve_clarification_callback(callback: CallbackQuery) -> None:
     """Handle user taps on interactive homonym disambiguation inline buttons."""
     parts = (callback.data or "").split(":", 2)
     if len(parts) != 3:
-        await callback.answer("داده نامعتبر.", show_alert=True)
+        await callback.answer(INVALID_CHOICE, show_alert=True)
         return
     _, token, choice = parts
     redis_key = f"{CLARIFY_KEY_PREFIX}{token}"
@@ -103,7 +104,7 @@ async def resolve_clarification_callback(callback: CallbackQuery) -> None:
     try:
         raw = await redis.get(redis_key)
         if not raw:
-            await callback.answer("⏱ زمان انتخاب منقضی شده است؛ لطفاً سؤالتان را دوباره بپرسید.", show_alert=True)
+            await callback.answer(EXPIRED_CHOICE, show_alert=True)
             if callback.message:
                 await callback.message.edit_reply_markup(reply_markup=None)
             return
@@ -115,14 +116,14 @@ async def resolve_clarification_callback(callback: CallbackQuery) -> None:
         if choice == "cancel":
             await redis.delete(redis_key)
             await QueryLogRepository.mark_done(payload["task_id"])
-            await callback.answer("لغو شد.")
+            await callback.answer()
             if callback.message:
-                await callback.message.edit_text("❌ جستجو لغو شد.")
+                await callback.message.edit_text("جست‌وجو رو متوقف کردم. هر وقت خواستی، یه سؤال تازه بفرست.")
             return
 
         if not groups:
             await redis.delete(redis_key)
-            await callback.answer("این انتخاب قبلاً ثبت شده است.")
+            await callback.answer("انتخابت قبلاً ثبت شده.")
             return
 
         current_group = groups.pop(0)
@@ -130,13 +131,13 @@ async def resolve_clarification_callback(callback: CallbackQuery) -> None:
 
         if choice == "all":
             picked_ids = [int(c["entity_id"]) for c in candidates if c.get("entity_id") is not None]
-            picked_label = "همه موارد (" + "، ".join(str(c.get("canonical_name")) for c in candidates[:3]) + ")"
+            picked_label = "همهٔ گزینه‌ها"
         else:
             try:
                 idx = int(choice)
                 picked = candidates[idx]
             except (ValueError, IndexError):
-                await callback.answer("گزینه نامعتبر است.", show_alert=True)
+                await callback.answer(INVALID_CHOICE, show_alert=True)
                 return
             picked_ids = [int(picked["entity_id"])]
             picked_label = str(picked.get("canonical_name") or "گزینه انتخابی")
@@ -150,11 +151,11 @@ async def resolve_clarification_callback(callback: CallbackQuery) -> None:
             await redis.set(redis_key, json.dumps(payload, ensure_ascii=False), ex=CLARIFY_TTL_SECONDS)
             next_group = groups[0]
             next_mention = next_group.get("mention") or "این نام"
-            await callback.answer(f"انتخاب ثبت شد: {picked_label}")
+            await callback.answer()
             if callback.message:
                 await callback.message.edit_text(
-                    f"✅ <b>{html.escape(picked_label)}</b> انتخاب شد.\n\n"
-                    f"🤔 برای عبارت «<b>{html.escape(str(next_mention))}</b>» هم چند مورد مشابه وجود دارد؛ منظورتون کدومه؟",
+                    f"انتخابت رو ثبت کردم («<b>{html.escape(picked_label)}</b>»).\n\n"
+                    f"برای «<b>{html.escape(str(next_mention))}</b>» هم چند گزینه پیدا کردم. منظورت کدومه؟",
                     parse_mode="HTML",
                     reply_markup=clarification_keyboard(token, next_group),
                 )
@@ -164,10 +165,10 @@ async def resolve_clarification_callback(callback: CallbackQuery) -> None:
     finally:
         await redis.aclose()
 
-    await callback.answer(f"انتخاب شد: {picked_label}")
+    await callback.answer()
     if callback.message:
         await callback.message.edit_text(
-            f"✅ انتخاب شما: <b>{html.escape(picked_label)}</b>\n🔍 در حال بررسی آرشیو…",
+            f"دارم پیام‌های مربوط به «<b>{html.escape(picked_label)}</b>» رو می‌خونم…",
             parse_mode="HTML",
         )
 
@@ -190,7 +191,7 @@ async def handle_result_action_callback(
     """Handle taps on TG-13 in-message action buttons inside pipeline result messages."""
     parts = (callback.data or "").split(":", 3)
     if len(parts) < 3:
-        await callback.answer("داده نامعتبر.", show_alert=True)
+        await callback.answer(INVALID_CHOICE, show_alert=True)
         return
 
     token = parts[1]
@@ -201,7 +202,7 @@ async def handle_result_action_callback(
         await callback.answer()
         if callback.message:
             await callback.message.answer(
-                "✏️ سؤالتان را بنویسید:",
+                ASK_PROMPT,
                 reply_markup=cancel(),
             )
         return
@@ -209,11 +210,10 @@ async def handle_result_action_callback(
     if action == "new":
         await state.clear()
         await ConversationRepository.create(user=db_user, title="گفتگوی جدید")
-        await callback.answer("گفتگوی جدید آغاز شد.")
+        await callback.answer()
         if callback.message:
             await callback.message.answer(
-                "🆕 گفتگوی جدید آغاز شد.\n"
-                "سؤالتان را بپرسید 👇",
+                NEW_CHAT,
                 reply_markup=main_menu(),
             )
         return
@@ -226,7 +226,7 @@ async def handle_result_action_callback(
             await redis.aclose()
 
         if not raw:
-            await callback.answer("⏱ اطلاعات این دکمه منقضی شده؛ لطفاً سؤالتان را بنویسید.", show_alert=True)
+            await callback.answer(EXPIRED_CHOICE, show_alert=True)
             return
 
         payload = json.loads(raw)
@@ -235,16 +235,16 @@ async def handle_result_action_callback(
             idx = int(parts[3])
             cand = candidates[idx]
         except (ValueError, IndexError):
-            await callback.answer("گزینه نامعتبر است.", show_alert=True)
+            await callback.answer(INVALID_CHOICE, show_alert=True)
             return
 
         name = str(cand.get("canonical_name") or "").strip()
         entity_id = cand.get("entity_id")
         if not name or entity_id is None:
-            await callback.answer("اطلاعات این گزینه در دسترس نیست.", show_alert=True)
+            await callback.answer(INVALID_CHOICE, show_alert=True)
             return
 
-        followup_q = f"درباره «{name}» جزئیات، نقاط قوت و ضعف و نقل‌قول‌های بیشتر بگو"
+        followup_q = f"بچه‌ها دربارهٔ «{name}» چه نکات مثبت و منفی گفتن؟ چند نمونه از حرف‌هاشون رو هم بیار."
         task_id = str(uuid.uuid4())
         conv_id = await _ensure_active_conversation(db_user)
 
@@ -268,20 +268,20 @@ async def handle_result_action_callback(
             selected_entity_ids=[int(entity_id)],
         )
 
-        await callback.answer(f"در حال بررسی بیشتر {name}…")
+        await callback.answer()
         if callback.message:
             await callback.message.answer(
-                f"🔎 در حال بررسی جزئیات بیشتر درباره «<b>{html.escape(name)}</b>» هستم…",
+                f"دارم دنبال تجربه‌های بیشتری دربارهٔ «<b>{html.escape(name)}</b>» می‌گردم…",
                 parse_mode="HTML",
             )
         return
 
-    await callback.answer("عملیات ناشناخته.", show_alert=True)
+    await callback.answer(INVALID_CHOICE, show_alert=True)
 
 
 @router.callback_query(F.data == "cancel")
 async def cancel_question(callback: CallbackQuery, state: FSMContext) -> None:
     await state.clear()
     await callback.message.edit_reply_markup(reply_markup=None)  # type: ignore[union-attr]
-    await callback.answer("لغو شد.")
-    await callback.message.answer("❌ لغو شد.", reply_markup=main_menu())  # type: ignore[union-attr]
+    await callback.answer()
+    await callback.message.answer("باشه. هر وقت آماده بودی، سؤالت رو همین‌جا بنویس.", reply_markup=main_menu())  # type: ignore[union-attr]
