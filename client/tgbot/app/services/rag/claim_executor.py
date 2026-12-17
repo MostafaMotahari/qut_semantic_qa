@@ -24,6 +24,7 @@ import aiohttp
 from .catalog_linker import CatalogIndex
 from .embed_client import EmbedClient
 from .flow_tracer import PipelineTracer
+from .jalali import format_jalali_date
 from .persian_norm import normalize_lookup_key, significant_tokens
 from .planner_schemas import PipelineConfig, QueryPlan, RecencyMode, SubQuerySpec
 
@@ -107,11 +108,7 @@ def _fmt_vector(vec: list[float]) -> str:
 
 
 def _format_date(val: Any) -> str:
-    if val is None:
-        return "-"
-    if hasattr(val, "strftime"):
-        return val.strftime("%Y-%m-%d")
-    return str(val)[:10]
+    return format_jalali_date(val)
 
 
 def _recency_decay(latest_dt: datetime | None, recency_mode: RecencyMode, now: datetime) -> float:

@@ -12,6 +12,7 @@ from .claim_executor import (
     SubQueryExecutionResult,
     _format_date,
 )
+from .jalali import format_jalali_date
 from .planner_schemas import QueryPlan
 
 SENTIMENT_FA: dict[str, str] = {
@@ -52,7 +53,7 @@ def _format_claim_block(claim: ExecutedClaim, idx: int) -> str:
             snippet = q.text.replace("\n", " ").strip()
             if len(snippet) > 420:
                 snippet = snippet[:420] + "…"
-            lines.append(f"   - {q.sender_name} ({q.date_str}): «{snippet}»")
+            lines.append(f"   - {q.sender_name} ({format_jalali_date(q.date_str)}): «{snippet}»")
     elif claim.evidence_basis:
         lines.append(f"   شواهد استخراج‌شده: {claim.evidence_basis}")
     return "\n".join(lines)
@@ -77,7 +78,7 @@ def _format_discovery_section(
         parts.append(
             f"{rank}. {c.canonical_name}{desc_part} — مجموع ادعا: {c.total_claims} "
             f"(مثبت: {c.pos_count} | منفی: {c.neg_count} | مختلط: {c.mix_count} | خنثی: {c.neu_count}) "
-            f"| آخرین اشاره: {c.latest_date_str}"
+            f"| آخرین اشاره: {format_jalali_date(c.latest_date_str)}"
         )
 
     used = sum(len(p) + 1 for p in parts)
@@ -163,7 +164,7 @@ def format_claim_context(
         fb_lines = ["## پیام‌های خام یافت‌شده در جستجوی پشتیبان آرشیو:"]
         for idx, msg in enumerate(execution.fallback_threads[:5], 1):
             fb_lines.append(
-                f"{idx}. {msg['sender_name']} ({msg['date']}): «{msg['text'][:450]}»"
+                f"{idx}. {msg['sender_name']} ({format_jalali_date(msg['date'])}): «{msg['text'][:450]}»"
             )
         sections.append("\n".join(fb_lines))
 

@@ -23,7 +23,12 @@ from app.models.user import TgBotUser
 from app.repositories.conversation_repo import ConversationRepository
 from app.repositories.query_log_repo import QueryLogRepository
 from app.states.question import QuestionFlow
-from app.tasks.qa_tasks import CLARIFY_KEY_PREFIX, CLARIFY_TTL_SECONDS, process_question
+from app.tasks.qa_tasks import (
+    CLARIFY_KEY_PREFIX,
+    CLARIFY_TTL_SECONDS,
+    RESULT_ACTION_PREFIX,
+    process_question,
+)
 
 logger = logging.getLogger(__name__)
 router = Router(name="question")
@@ -174,6 +179,104 @@ async def resolve_clarification_callback(callback: CallbackQuery) -> None:
         override_plan_json=json.dumps(payload["plan"], ensure_ascii=False),
         clarification_choices=choices,
     )
+
+
+@router.callback_query(F.data.startswith("rf:"))
+async def handle_result_action_callback(
+    callback: CallbackQuery,
+    state: FSMContext,
+    db_user: TgBotUser,
+) -> None:
+    """Handle taps on TG-13 in-message action buttons inside pipeline result messages."""
+    parts = (callback.data or "").split(":", 3)
+    if len(parts) < 3:
+        await callback.answer("داده نامعتبر.", show_alert=True)
+        return
+
+    token = parts[1]
+    action = parts[2]
+
+    if action == "ask":
+        await state.set_state(QuestionFlow.waiting_for_question)
+        await callback.answer()
+        if callback.message:
+            await callback.message.answer(
+                "✏️ سؤالتان را بنویسید:",
+                reply_markup=cancel(),
+            )
+        return
+
+    if action == "new":
+        await state.clear()
+        await ConversationRepository.create(user=db_user, title="گفتگوی جدید")
+        await callback.answer("گفتگوی جدید آغاز شد.")
+        if callback.message:
+            await callback.message.answer(
+                "🆕 گفتگوی جدید آغاز شد.\n"
+                "سؤالتان را بپرسید 👇",
+                reply_markup=main_menu(),
+            )
+        return
+
+    if action == "c" and len(parts) == 4:
+        redis = Redis.from_url(settings.redis_url, decode_responses=True)
+        try:
+            raw = await redis.get(f"{RESULT_ACTION_PREFIX}{token}")
+        finally:
+            await redis.aclose()
+
+        if not raw:
+            await callback.answer("⏱ اطلاعات این دکمه منقضی شده؛ لطفاً سؤالتان را بنویسید.", show_alert=True)
+            return
+
+        payload = json.loads(raw)
+        candidates: list[dict] = payload.get("candidates") or []
+        try:
+            idx = int(parts[3])
+            cand = candidates[idx]
+        except (ValueError, IndexError):
+            await callback.answer("گزینه نامعتبر است.", show_alert=True)
+            return
+
+        name = str(cand.get("canonical_name") or "").strip()
+        entity_id = cand.get("entity_id")
+        if not name or entity_id is None:
+            await callback.answer("اطلاعات این گزینه در دسترس نیست.", show_alert=True)
+            return
+
+        followup_q = f"درباره «{name}» جزئیات، نقاط قوت و ضعف و نقل‌قول‌های بیشتر بگو"
+        task_id = str(uuid.uuid4())
+        conv_id = await _ensure_active_conversation(db_user)
+
+        await ConversationRepository.add_message(
+            conv_id,
+            role=MessageRole.USER,
+            content=followup_q,
+        )
+        await QueryLogRepository.create(
+            user=db_user,
+            question=followup_q,
+            task_id=task_id,
+        )
+
+        chat_id = callback.message.chat.id if callback.message else int(payload["chat_id"])
+        await process_question.kicker().with_task_id(task_id).kiq(
+            chat_id=chat_id,
+            question=followup_q,
+            task_id=task_id,
+            conversation_id=str(conv_id),
+            selected_entity_ids=[int(entity_id)],
+        )
+
+        await callback.answer(f"در حال بررسی بیشتر {name}…")
+        if callback.message:
+            await callback.message.answer(
+                f"🔎 در حال بررسی جزئیات بیشتر درباره «<b>{html.escape(name)}</b>» هستم…",
+                parse_mode="HTML",
+            )
+        return
+
+    await callback.answer("عملیات ناشناخته.", show_alert=True)
 
 
 @router.callback_query(F.data == "cancel")

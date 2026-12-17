@@ -26,6 +26,12 @@ from .context_builder import format_claim_context
 from .embed_client import DIBA_QUERY_PREFIX, EmbedClient
 from .engine import extract_resolved_entities, run_claim_rag, serialize_execution
 from .flow_tracer import PipelineTracer, StepRecord
+from .jalali import (
+    format_jalali_date,
+    format_jalali_pretty,
+    gregorian_to_jalali,
+    to_persian_digits,
+)
 from .persian_norm import (
     fuzzy_ratio,
     normalize_digits_and_numbers,
@@ -92,7 +98,10 @@ __all__ = [
     "execute_query_plan",
     "extract_resolved_entities",
     "format_claim_context",
+    "format_jalali_date",
+    "format_jalali_pretty",
     "fuzzy_ratio",
+    "gregorian_to_jalali",
     "ground_query_candidates",
     "normalize_digits_and_numbers",
     "normalize_lookup_key",
@@ -102,5 +111,6 @@ __all__ = [
     "serialize_execution",
     "significant_tokens",
     "strip_academic_prefixes",
+    "to_persian_digits",
     "validate_and_normalize_plan",
 ]

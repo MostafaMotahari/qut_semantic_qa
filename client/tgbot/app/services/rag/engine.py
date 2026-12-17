@@ -20,6 +20,7 @@ from .claim_executor import ExecutedClaim, ExecutionResult, execute_query_plan
 from .context_builder import format_claim_context
 from .embed_client import EmbedClient
 from .flow_tracer import PipelineTracer
+from .jalali import format_jalali_date
 from .planner_schemas import PipelineConfig, QueryPlan
 from .query_planner import apply_clarification_selection, build_query_plan
 
@@ -40,7 +41,7 @@ def _serialize_claim(c: ExecutedClaim) -> dict[str, Any]:
         "reaction_score": c.reaction_score,
         "final_score": c.final_score,
         "cooccurrence_rung": c.cooccurrence_rung,
-        "latest_date": c.latest_date.strftime("%Y-%m-%d") if hasattr(c.latest_date, "strftime") else None,
+        "latest_date": format_jalali_date(c.latest_date) if c.latest_date is not None else None,
         "net_reactions": c.net_reactions,
         "matched_topics": c.matched_topics,
         "matched_entities": c.matched_entities,
@@ -49,7 +50,7 @@ def _serialize_claim(c: ExecutedClaim) -> dict[str, Any]:
         "source_quotes": [
             {
                 "message_id": q.message_id,
-                "date": q.date_str,
+                "date": format_jalali_date(q.date_str),
                 "sender_name": q.sender_name,
                 "text": q.text,
                 "like_reactions": q.like_reactions,
@@ -87,7 +88,7 @@ def serialize_execution(exec_res: ExecutionResult) -> dict[str, Any]:
                         "neg_count": cand.neg_count,
                         "neu_count": cand.neu_count,
                         "mix_count": cand.mix_count,
-                        "latest_date": cand.latest_date_str,
+                        "latest_date": format_jalali_date(cand.latest_date_str),
                         "bayesian_score": cand.bayesian_score,
                         "constraint_penalty": cand.constraint_penalty,
                         "claims": [_serialize_claim(c) for c in cand.claims],

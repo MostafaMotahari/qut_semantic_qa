@@ -16,7 +16,7 @@ from typing import Any
 import uuid
 
 from aiogram import Bot
-from aiogram.types import Message as TgMessage
+from aiogram.types import InputRichMessage, Message as TgMessage
 from redis.asyncio import Redis
 from taskiq import Context, TaskiqDepends, TaskiqEvents, TaskiqState
 from tortoise import Tortoise
@@ -30,11 +30,18 @@ from app.repositories.conversation_repo import ConversationRepository
 from app.repositories.query_log_repo import QueryLogRepository
 from app.services.qa_pipeline import run_qa_pipeline
 from app.services.rag import PipelineTracer
+from app.services.telegram_rich import (
+    build_pipeline_rich_message,
+    build_simple_rich_message,
+    extract_followup_candidates,
+)
 
 logger = logging.getLogger(__name__)
 
 CLARIFY_KEY_PREFIX = "qa_clarify:"
 CLARIFY_TTL_SECONDS = 900
+RESULT_ACTION_PREFIX = "qa_action:"
+RESULT_ACTION_TTL_SECONDS = 86400
 
 
 def _split_text(text: str, max_chars: int = 3800) -> list[str]:
@@ -115,6 +122,31 @@ async def _send_safe(bot: Bot, chat_id: int, text: str) -> TgMessage:
     return await bot.send_message(chat_id, text, parse_mode=None)
 
 
+async def _send_rich_safe(
+    bot: Bot,
+    chat_id: int,
+    rich_message: InputRichMessage,
+    fallback_text: str,
+) -> tuple[TgMessage | None, int]:
+    """
+    Deliver a TG-13 `InputRichMessage` via `bot.send_rich_message`, gracefully
+    falling back to chunked `send_message` if Rich Message delivery fails.
+    Returns `(last_sent_message, chunk_count)`.
+    """
+    if hasattr(bot, "send_rich_message"):
+        try:
+            sent = await bot.send_rich_message(chat_id, rich_message=rich_message)
+            return sent, 1
+        except Exception as exc:
+            logger.warning("send_rich_message failed for chat_id=%s, falling back to send_message: %r", chat_id, exc)
+
+    chunks = _split_text(fallback_text, max_chars=3800)
+    sent = None
+    for chunk in chunks:
+        sent = await _send_safe(bot, chat_id, chunk)
+    return sent, len(chunks)
+
+
 async def _load_recent_history(conv_id: uuid.UUID, max_turns: int = 6) -> list[dict[str, Any]]:
     """
     Extract recent visible user/assistant turns plus resolved entity IDs from system
@@ -161,6 +193,24 @@ async def _store_pending_clarification(payload: dict[str, Any]) -> str:
     finally:
         await redis.aclose()
     return token
+
+
+async def _store_result_actions(payload: dict[str, Any]) -> str | None:
+    """Persist quick follow-up action metadata in Redis for TG-13 in-message buttons."""
+    token = uuid.uuid4().hex[:10]
+    redis = Redis.from_url(settings.redis_url, decode_responses=True)
+    try:
+        await redis.set(
+            f"{RESULT_ACTION_PREFIX}{token}",
+            json.dumps(payload, ensure_ascii=False),
+            ex=RESULT_ACTION_TTL_SECONDS,
+        )
+        return token
+    except Exception as exc:
+        logger.warning("Failed to store result action token in Redis: %r", exc)
+        return None
+    finally:
+        await redis.aclose()
 
 
 # ── Broker lifecycle hooks ────────────────────────────────────────────────────
@@ -344,10 +394,28 @@ async def process_question(
             content=final_text,
         )
 
-        chunks = _split_text(final_text, max_chars=3800)
-        sent = None
-        for chunk in chunks:
-            sent = await _send_safe(bot, chat_id, chunk)
+        action_token = await _store_result_actions(
+            {
+                "chat_id": chat_id,
+                "conversation_id": conversation_id,
+                "candidates": extract_followup_candidates(result, limit=3),
+            }
+        )
+        if result.get("is_out_of_scope"):
+            rich_msg = build_simple_rich_message(final_text, action_token=action_token)
+        else:
+            rich_msg = build_pipeline_rich_message(
+                final_text,
+                result,
+                action_token=action_token,
+            )
+
+        sent, chunk_count = await _send_rich_safe(
+            bot,
+            chat_id,
+            rich_msg,
+            fallback_text=final_text,
+        )
 
         if sent:
             await QueryLogRepository.mark_done(task_id, sent.message_id)
@@ -355,7 +423,7 @@ async def process_question(
         await tracer.end_step(
             "6_db_save_and_telegram",
             elapsed_ms=round((time.monotonic() - t_deliv) * 1000.0, 2),
-            details={"telegram_chunks": len(chunks), "delivered": bool(sent)},
+            details={"telegram_chunks": chunk_count, "rich_message": True, "delivered": bool(sent)},
         )
 
         final_label = "completed_with_warnings" if generation_error else "completed"
